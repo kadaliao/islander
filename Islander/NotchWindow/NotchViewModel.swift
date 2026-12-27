@@ -140,6 +140,8 @@ final class NotchViewModel {
     /// 岛此刻的形态。鼠标移上来（或者被锁定）时展开；否则有活动就露出耳朵，有活动正弹出来就亮它的卡片
     var presentation: IslandPresentation {
         if isExpanded { return .expanded }
+        // 收起时什么都不画的岛（外接屏）也不露活动：主岛上已经有了，这里展开后才看得到卡片
+        if geometry.hidesWhenCollapsed { return .hidden }
         let center = ActivityCenter.shared
         if center.bannerKey != nil { return .banner }
         return center.activities.isEmpty ? .hidden : .compact
@@ -154,6 +156,8 @@ final class NotchViewModel {
 
     /// 整座岛跟着谁的特效走：正弹出来的那个，否则排最前面的
     var ambientEffect: AmbientEffect? {
+        // 收起后什么都不画的岛，外形缩完就把特效图层撤掉，不白跑动画
+        if geometry.hidesWhenCollapsed, !cardsAreLive { return nil }
         guard let effect = (bannerActivity ?? frontActivity)?.ambient, AppSettings.shared.effectsAllowed else { return nil }
         return effect
     }
@@ -208,7 +212,7 @@ final class NotchViewModel {
 
     func expand() {
         guard !isExpanded else { return }
-        handoffKey = ActivityCenter.shared.bannerKey
+        handoffKey = presentation == .banner ? ActivityCenter.shared.bannerKey : nil
         cardsSleep?.cancel()
         cardsAreLive = true
         withAnimation(tuning.expandAnimation) {

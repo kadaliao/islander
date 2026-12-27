@@ -37,7 +37,8 @@ messages are too. The API needs Islander 0.3.0 or later.
   and buttons, can be clicked, and can be closed.
 
 On a Mac without a notch, the virtual island in the middle of the menu bar
-behaves the same way.
+behaves the same way. The island on an additional display draws nothing until
+you point at it, so there activities only appear in the expanded island.
 
 ## Command line
 
