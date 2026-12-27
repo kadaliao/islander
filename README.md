@@ -45,6 +45,31 @@ The interface is in Simplified Chinese.
   a light one, or pick one in Settings.
 - **Optional Dock icon.** Click it to open Settings; right-click it to open the
   island or the menu bar layout.
+- **Live activities.** The island also works as a real Dynamic Island: a
+  download's progress, a timer or a build result sits beside the notch and pops
+  out when it needs your attention, with effects such as a glow, a running
+  light and confetti. Other apps and scripts can put their own there, see below.
+
+## Live activities
+
+Other apps, scripts and the command line can put things on the island.
+Islander's own executable is the command line when you give it a command:
+
+```sh
+sudo ln -sf /Applications/Islander.app/Contents/MacOS/Islander /usr/local/bin/islander
+
+islander notify "Build succeeded" "42 seconds" --symbol checkmark.circle.fill --tint green --effect confetti
+islander run -- make build        # a stopwatch while it runs, then success or failure
+islander timer 5m "Noodles"       # a countdown; the island pops out at zero
+islander show --id dl --title "Xcode.xip" --symbol arrow.down.circle.fill --progress 0.4
+```
+
+Mac apps can use `IslanderKit`, the Swift library in this repository. Any other
+language writes JSON to a local socket, one object per line. Apps send data
+only and Islander does the drawing. The animations run in the system's render
+server at a capped frame rate. The [API documentation](docs/API.md) has the
+details and the measured cost. Settings › 实时活动 turns it all off, or one app
+at a time.
 
 ## Install
 

@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import ImageIO
+import SwiftUI
 import os
 
 private let log = Logger(subsystem: "com.kadaliao.islander", category: "debug")
@@ -22,6 +23,12 @@ private let log = Logger(subsystem: "com.kadaliao.islander", category: "debug")
 ///     com.kadaliao.islander.debug.chain     打印每个图标认的是哪个窗口（记着的 / 现在认的 / 合起来认的）
 ///     com.kadaliao.islander.debug.capture   object = 窗口编号：截一张，打印耗时和不透明像素数
 ///     com.kadaliao.islander.debug.slow      object = 倍数：动画慢放（会存进手感参数，用完改回 1）
+///     com.kadaliao.islander.debug.pane      object = "页面名>PNG 路径"：不开窗口，把设置里的一页离屏画成图片（目前只有 activities）
+///     com.kadaliao.islander.debug.power     当作刚接上电源，走一遍充电提示。object = 电量（如 "80"）时按它报，没有电池的 Mac 上也能看；
+///                                           不给时读电源此刻的真实状态（接着电源才会弹出来）
+///     com.kadaliao.islander.debug.activity  object = "tap:活动id" / "dismiss:活动id" / "action:活动id:按钮id"：
+///                                           像用户那样点卡片、关掉活动、点卡片上的按钮；
+///                                           "mute:App 名" / "unmute:App 名"：像在设置里那样关掉 / 打开某个接进来的 App
 ///     com.kadaliao.islander.debug.update    像后台那样检查更新（开着自动安装时会下载）；object = "install" 时接着装上并重新打开。
 ///                                           只有 Developer ID 签名的构建会更新
 enum DebugHooks {
@@ -57,6 +64,55 @@ enum DebugHooks {
         }
         observe("pin") { value in
             ScreenManager.shared.isPinned = value == "on"
+        }
+        observe("pane") { value in
+            let parts = value.split(separator: ">", maxSplits: 1).map(String.init)
+            guard parts.count == 2, parts[0] == "activities" else { return }
+            let size = CGSize(width: 520, height: 860)
+            let host = NSHostingView(rootView: ActivitiesPane().frame(width: size.width, height: size.height))
+            host.frame = CGRect(origin: .zero, size: size)
+            // 不显示的窗口：只为了让视图有个地方排版、画
+            let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            Task {
+                try? await Task.sleep(for: .milliseconds(400))
+                host.layoutSubtreeIfNeeded()
+                if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                    host.cacheDisplay(in: host.bounds, to: bitmap)
+                    try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: parts[1]))
+                }
+                window.close()
+            }
+        }
+        observe("power") { value in
+            PowerActivity.shared.replay(percent: Int(value))
+        }
+        observe("activity") { value in
+            let parts = value.split(separator: ":", maxSplits: 2).map(String.init)
+            if parts.count == 2, parts[0] == "mute" || parts[0] == "unmute" {
+                return ClientRegistry.shared.setAllowed(parts[1], parts[0] == "unmute")
+            }
+            guard parts.count >= 2,
+                  let activity = ActivityCenter.shared.activities.first(where: { $0.key.id == parts[1] })
+            else {
+                log.error("调试活动：没找到 \(value, privacy: .public)")
+                return
+            }
+            switch parts[0] {
+            case "tap":
+                ActivityCenter.shared.tap(activity)
+            case "dismiss":
+                ActivityCenter.shared.dismiss(activity)
+            case "action":
+                guard parts.count == 3, let action = activity.content.actions.first(where: { $0.id == parts[2] }) else {
+                    log.error("调试活动：没有这个按钮 \(value, privacy: .public)")
+                    return
+                }
+                ActivityCenter.shared.perform(action, on: activity)
+            default:
+                break
+            }
         }
         observe("settings") { value in
             SettingsController.shared.show(SettingsController.Pane(rawValue: value))

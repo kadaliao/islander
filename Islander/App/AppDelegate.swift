@@ -14,6 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MenuBarHider.shared.start(contextMenu: appMenu.menu)
         ScreenManager.shared.start()
         HiddenItemsStore.shared.start()
+        APIRouter.apply()
+        PowerActivity.shared.apply()
         SettingsController.shared.showIfNeeded()
         Updater.shared.start()
         #if DEBUG
@@ -22,6 +24,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        APIServer.shared.stop()
+        ClientRegistry.shared.flush()
         MenuBarHider.shared.prepareForTermination()
         Updater.shared.installOnQuit()
     }

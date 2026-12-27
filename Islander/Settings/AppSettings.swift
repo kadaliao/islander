@@ -40,6 +40,52 @@ final class AppSettings {
         static let showInDock = "showInDock"
         static let islandAppearance = "islandAppearance"
         static let showsOnExternalDisplays = "showsOnExternalDisplays"
+        static let liveActivities = "liveActivitiesEnabled"
+        static let effects = "effectsEnabled"
+        static let api = "apiEnabled"
+        static let chargingActivity = "chargingActivityEnabled"
+    }
+
+    // MARK: - 实时活动
+
+    /// 岛上显示实时活动（别的 App 放的、岛民自带的）。关掉后岛只管菜单栏图标
+    var liveActivitiesEnabled: Bool {
+        didSet {
+            guard liveActivitiesEnabled != oldValue else { return }
+            UserDefaults.standard.set(liveActivitiesEnabled, forKey: Key.liveActivities)
+            if !liveActivitiesEnabled { ActivityCenter.shared.removeAll() }
+            APIRouter.apply()
+            PowerActivity.shared.apply()
+        }
+    }
+
+    /// 发光、流光、彩带这些特效
+    var effectsEnabled: Bool {
+        didSet { UserDefaults.standard.set(effectsEnabled, forKey: Key.effects) }
+    }
+
+    /// 让其他 App 通过本机的套接字往岛上放内容
+    var apiEnabled: Bool {
+        didSet {
+            guard apiEnabled != oldValue else { return }
+            UserDefaults.standard.set(apiEnabled, forKey: Key.api)
+            APIRouter.apply()
+        }
+    }
+
+    /// 自带的活动：接上电源时提示一下
+    var chargingActivityEnabled: Bool {
+        didSet {
+            guard chargingActivityEnabled != oldValue else { return }
+            UserDefaults.standard.set(chargingActivityEnabled, forKey: Key.chargingActivity)
+            PowerActivity.shared.apply()
+        }
+    }
+
+    /// 现在能不能放特效：用户开着，而且系统没在省电、没开"减弱动态效果"
+    var effectsAllowed: Bool {
+        effectsEnabled && !ProcessInfo.processInfo.isLowPowerModeEnabled
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
     /// 在 Dock 里常驻一个图标：点它打开设置，右键是常用操作
@@ -72,9 +118,16 @@ final class AppSettings {
     private(set) var launchAtLoginNeedsApproval = false
 
     private init() {
-        UserDefaults.standard.register(defaults: [Key.showInDock: true, Key.showsOnExternalDisplays: true])
+        UserDefaults.standard.register(defaults: [
+            Key.showInDock: true, Key.showsOnExternalDisplays: true,
+            Key.liveActivities: true, Key.effects: true, Key.api: true, Key.chargingActivity: true,
+        ])
         showInDock = UserDefaults.standard.bool(forKey: Key.showInDock)
         showsOnExternalDisplays = UserDefaults.standard.bool(forKey: Key.showsOnExternalDisplays)
+        liveActivitiesEnabled = UserDefaults.standard.bool(forKey: Key.liveActivities)
+        effectsEnabled = UserDefaults.standard.bool(forKey: Key.effects)
+        apiEnabled = UserDefaults.standard.bool(forKey: Key.api)
+        chargingActivityEnabled = UserDefaults.standard.bool(forKey: Key.chargingActivity)
         islandAppearance = IslandAppearance(
             rawValue: UserDefaults.standard.string(forKey: Key.islandAppearance) ?? ""
         ) ?? .automatic

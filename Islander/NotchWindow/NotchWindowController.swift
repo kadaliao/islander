@@ -1,4 +1,5 @@
 import AppKit
+import os
 import SwiftUI
 
 /// 一块屏幕上的一个岛：管理面板位置、悬停意图、鼠标穿透。
@@ -12,6 +13,11 @@ final class NotchWindowController {
     private var pendingShrink: Task<Void, Never>?
     private var pointerInside = false
     private var isPinned = false
+    private var isShaking = false
+    /// 上次算好的热区。鼠标在屏幕任何地方动一下都要问一次热区，不能每次都把布局重算一遍
+    private var cachedHotZone: CGRect?
+    /// 布局或形态变过、cachedHotZone 该重算了。Observation 的回调不在主 actor 上下文里，所以用一把锁护着
+    private let hotZoneStale = OSAllocatedUnfairLock(initialState: true)
 
     /// 收起时热区比刘海左右各宽一点
     private static let collapsedTolerance: CGFloat = 4
@@ -45,11 +51,16 @@ final class NotchWindowController {
 
     // MARK: - 布局
 
-    /// 外形尺寸（手感参数、图标数量、授权状态……）变化时重新布局。Observation 自动追踪 layout 依赖的所有状态
+    /// 外形尺寸（手感参数、图标数量、授权状态、实时活动……）或者形态变化时重新布局。
+    /// Observation 自动追踪 layout、presentation 依赖的所有状态
     private func observeLayout() {
+        // 上一次回调到这次重新登记之间的变化没人通知，这里再作废一次
+        hotZoneStale.withLock { $0 = true }
         withObservationTracking {
             _ = model.layout
-        } onChange: { [weak self] in
+            _ = model.presentation
+        } onChange: { [weak self, hotZoneStale] in
+            hotZoneStale.withLock { $0 = true }
             // onChange 在值改变之前触发，下一轮再读新值
             Task { @MainActor in
                 self?.layoutPanel()
@@ -96,18 +107,33 @@ final class NotchWindowController {
 
     // MARK: - 悬停意图
 
-    /// 当前热区（全局坐标）。屏幕最上面一行像素的 y 等于 screenTop，所以高度多给 1
+    /// 当前热区（全局坐标）：岛此刻露在外面的那块，稍微放宽一点。
+    /// 屏幕最上面一行像素的 y 等于 screenTop，所以高度多给 1
     private var hotZone: CGRect {
+        let stale = hotZoneStale.withLock { stale -> Bool in
+            defer { stale = false }
+            return stale
+        }
+        if !stale, let cachedHotZone { return cachedHotZone }
+        let zone = currentHotZone()
+        cachedHotZone = zone
+        return zone
+    }
+
+    private func currentHotZone() -> CGRect {
         let top = geometry.screenTop
-        if model.isExpanded {
-            let layout = model.layout
-            let width = layout.expandedOuterWidth + 2 * Self.expandedTolerance
-            let height = layout.expanded.height + Self.expandedTolerance
-            return CGRect(x: geometry.notchRect.midX - width / 2, y: top - height, width: width, height: height + 1)
-        } else {
+        let presentation = model.presentation
+        guard presentation != .hidden else {
             let notch = geometry.notchRect.insetBy(dx: -Self.collapsedTolerance, dy: 0)
             return CGRect(x: notch.minX, y: notch.minY, width: notch.width, height: notch.height + 1)
         }
+        let shape = model.layout.shape(for: presentation)
+        // 紧凑时只是刘海两边多出两只耳朵，下方不放宽：下面就是别的 App 的窗口
+        let side = presentation == .compact ? Self.collapsedTolerance : Self.expandedTolerance
+        let below = presentation == .compact ? 0 : Self.expandedTolerance
+        let width = shape.outerWidth + 2 * side
+        let height = shape.height + below
+        return CGRect(x: geometry.notchRect.midX - width / 2, y: top - height, width: width, height: height + 1)
     }
 
     func pointerMoved(to point: NSPoint) {
@@ -206,6 +232,38 @@ final class NotchWindowController {
             expand()
         } else if !pointerInside {
             scheduleCollapse()
+        }
+    }
+
+    // MARK: - 特效
+
+    /// 一次性的特效
+    func play(_ effect: IslandEffect, tint: IslandTint?) {
+        switch effect {
+        case .pulse: model.pulse()
+        case .shake: shake()
+        case .confetti: ConfettiBurst.play(over: geometry, tint: tint)
+        case .glow, .border, .rainbow, .shimmer: break
+        }
+    }
+
+    /// 左右晃几下（像输错密码）。晃的是整个窗口：岛的底色、毛玻璃、内容一起动，不会错位
+    private func shake() {
+        guard !isShaking else { return }
+        isShaking = true
+        let base = panel.frame
+        Task { [weak self] in
+            for offset: CGFloat in [10, -9, 7, -5, 3, 0] {
+                guard let self else { return }
+                await NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.055
+                    context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    self.panel.animator().setFrame(base.offsetBy(dx: offset, dy: 0), display: false)
+                }
+            }
+            self?.isShaking = false
+            // 晃的时候外形可能变过
+            self?.layoutPanel()
         }
     }
 

@@ -10,8 +10,8 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     MACOSX_DEPLOYMENT_TARGET: "14.0"
-    MARKETING_VERSION: "0.2.11"
-    CURRENT_PROJECT_VERSION: "14"
+    MARKETING_VERSION: "0.3.0"
+    CURRENT_PROJECT_VERSION: "15"
 
 targets:
   Islander:
@@ -19,6 +19,8 @@ targets:
     platform: macOS
     sources:
       - path: Islander
+      # 给其他 App 用的 Swift 客户端库（Package.swift 里的 IslanderKit）。岛民自己的命令行也用它连过来
+      - path: Sources/IslanderKit
     info:
       path: Islander/App/Info.plist
       properties:
