@@ -50,6 +50,14 @@ final class NotchViewModel {
     @ObservationIgnored var itemFrames: [String: CGRect] = [:]
     /// 按住 ⌥ 打开的岛：连永远隐藏的图标也显示
     var showsAlwaysHidden = false
+    /// pulse 特效：外形鼓出去多少（0...1）
+    private(set) var bump: CGFloat = 0
+    /// 从横幅展开时，正弹着的那张卡片原地留着，不重新淡入
+    private(set) var handoffKey: ActivityKey?
+    /// 展开区里的卡片要不要跟着活动的内容刷新。岛收着时卡片是透明的，没人看得见：
+    /// 这时不让它们读内容，别的 App 再怎么更新进度，这部分界面都不会被叫醒
+    private(set) var cardsAreLive = false
+    @ObservationIgnored private var cardsSleep: Task<Void, Never>?
 
     /// 岛的 SwiftUI 宿主视图，镜像菜单弹在它上面
     @ObservationIgnored weak var hostView: NSView?
@@ -127,6 +135,39 @@ final class NotchViewModel {
         return .message(store.hasScanned ? .noHiddenItems : .loading)
     }
 
+    // MARK: - 实时活动
+
+    /// 岛此刻的形态。鼠标移上来（或者被锁定）时展开；否则有活动就露出耳朵，有活动正弹出来就亮它的卡片
+    var presentation: IslandPresentation {
+        if isExpanded { return .expanded }
+        let center = ActivityCenter.shared
+        if center.bannerKey != nil { return .banner }
+        return center.activities.isEmpty ? .hidden : .compact
+    }
+
+    /// 收起时占着刘海两侧的活动
+    var frontActivity: LiveActivity? { ActivityCenter.shared.front }
+    var bannerActivity: LiveActivity? { ActivityCenter.shared.banner }
+
+    /// 展开时排出来的卡片
+    var cards: [LiveActivity] { Array(ActivityCenter.shared.activities.prefix(ActivityCenter.maxCards)) }
+
+    /// 整座岛跟着谁的特效走：正弹出来的那个，否则排最前面的
+    var ambientEffect: AmbientEffect? {
+        guard let effect = (bannerActivity ?? frontActivity)?.ambient, AppSettings.shared.effectsAllowed else { return nil }
+        return effect
+    }
+
+    /// pulse：鼓一下再弹回去。外形本身在变（不是整体缩放），毛玻璃和特效图层跟着一起
+    func pulse() {
+        guard bump == 0 else { return }
+        withAnimation(.spring(response: 0.16, dampingFraction: 0.6)) { bump = 1 }
+        Task {
+            try? await Task.sleep(for: .milliseconds(130))
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.5)) { bump = 0 }
+        }
+    }
+
     var layout: NotchLayout {
         let maxRowWidth = min(geometry.screenFrame.width - 240, NotchLayout.maxRowWidth)
         let widths: [CGFloat]
@@ -145,12 +186,30 @@ final class NotchViewModel {
             widths = []
             minimumWidth = 300
         }
+        // 只读活动的排版尺寸（metrics），不读内容：进度、文字怎么变都不会让外形和窗口重算
+        let center = ActivityCenter.shared
+        let cards = self.cards
+        var activities = NotchLayout.Activities()
+        if let front = center.front {
+            activities.compactLeading = front.metrics.leading
+            activities.compactTrailing = front.metrics.trailing
+        }
+        activities.cardHeights = cards.map(\.metrics.cardHeight)
+        activities.hiddenCount = center.activities.count - cards.count
+        activities.bannerHeight = center.banner?.metrics.cardHeight
+        // 有卡片时，"还没有藏起来的图标"这类提示就不占地方了
+        var showsIcons = true
+        if case .message = content, !cards.isEmpty { showsIcons = false }
         return NotchLayout(notchSize: geometry.notchSize, tuning: tuning, itemWidths: widths,
-                           minimumContentWidth: minimumWidth, maxRowWidth: maxRowWidth)
+                           minimumContentWidth: minimumWidth, maxRowWidth: maxRowWidth,
+                           showsIcons: showsIcons, activities: activities)
     }
 
     func expand() {
         guard !isExpanded else { return }
+        handoffKey = ActivityCenter.shared.bannerKey
+        cardsSleep?.cancel()
+        cardsAreLive = true
         withAnimation(tuning.expandAnimation) {
             isExpanded = true
         }
@@ -164,6 +223,13 @@ final class NotchViewModel {
         showsContent = false
         withAnimation(tuning.collapseAnimation) {
             isExpanded = false
+        }
+        // 等卡片淡出完再让它们歇着
+        cardsSleep?.cancel()
+        cardsSleep = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, let self, !self.isExpanded else { return }
+            self.cardsAreLive = false
         }
     }
 }

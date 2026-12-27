@@ -39,6 +39,12 @@ struct AnimationTuning: Codable, Equatable {
     var collapsedWidthAdjust = -4.0
     var collapsedHeightAdjust = -1.0
 
+    // 有实时活动时的紧凑外形：刘海两侧各伸出一只"耳朵"
+    var compactBottomRadius = 12.0
+    var compactShoulderRadius = 6.0
+    /// 耳朵里的内容离两边各多远
+    var compactPadding = 9.0
+
     // 调试
     var slowMotion = 1.0
     var placeholderCount = 10
@@ -80,6 +86,7 @@ extension AnimationTuning {
         case hoverInDelay, hoverOutDelay
         case wingWidth, contentHeight, expandedBottomRadius, shoulderRadius
         case collapsedBottomRadius, collapsedWidthAdjust, collapsedHeightAdjust
+        case compactBottomRadius, compactShoulderRadius, compactPadding
         case slowMotion, placeholderCount
     }
 
@@ -110,6 +117,9 @@ extension AnimationTuning {
         collapsedBottomRadius = v(.collapsedBottomRadius, d.collapsedBottomRadius)
         collapsedWidthAdjust = v(.collapsedWidthAdjust, d.collapsedWidthAdjust)
         collapsedHeightAdjust = v(.collapsedHeightAdjust, d.collapsedHeightAdjust)
+        compactBottomRadius = v(.compactBottomRadius, d.compactBottomRadius)
+        compactShoulderRadius = v(.compactShoulderRadius, d.compactShoulderRadius)
+        compactPadding = v(.compactPadding, d.compactPadding)
         slowMotion = v(.slowMotion, d.slowMotion)
         placeholderCount = v(.placeholderCount, d.placeholderCount)
     }

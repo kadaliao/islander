@@ -75,6 +75,11 @@ final class ScreenManager {
         didSet { controllers.forEach { $0.setPinned(isPinned) } }
     }
 
+    /// 在每座岛上放一次性的特效（pulse / shake / confetti）
+    func play(_ effect: IslandEffect, tint: IslandTint?) {
+        controllers.forEach { $0.play(effect, tint: tint) }
+    }
+
     /// 替用户拖动菜单栏图标期间：岛收起，不响应悬停（合成的拖动会经过刘海附近）
     var isSuspended = false {
         didSet { if isSuspended { collapseAll() } }

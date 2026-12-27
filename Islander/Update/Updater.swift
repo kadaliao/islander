@@ -263,7 +263,7 @@ final class Updater {
         if asked { failed(error) }
     }
 
-    /// 重新打开不会被注意到：键盘鼠标闲置了一阵，岛收着，设置窗口、提示框都没开，也没在替你拖图标
+    /// 重新打开不会被注意到：键盘鼠标闲置了一阵，岛收着、上面没有实时活动，设置窗口、提示框都没开，也没在替你拖图标
     private var isUnattended: Bool {
         let screens = ScreenManager.shared
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
@@ -271,6 +271,7 @@ final class Updater {
             && !NSApp.isActive && NSApp.modalWindow == nil
             && !NSApp.windows.contains { $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized) }
             && !screens.isSuspended && !screens.controllers.contains { $0.model.isExpanded }
+            && ActivityCenter.shared.activities.isEmpty
     }
 
     // MARK: - 提示框

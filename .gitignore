@@ -5,3 +5,4 @@ DerivedData/
 Islander.xcodeproj/
 Islander/App/Info.plist
 xcuserdata/
+.build/

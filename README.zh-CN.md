@@ -35,6 +35,25 @@
 - **永远隐藏。** 不想看到的图标既不占菜单栏，也不出现在岛上。按住 ⌥ 再把鼠标移到刘海上，才会显示它们。
 - **跟菜单栏一个颜色。** 深色菜单栏上是黑色的岛，浅色菜单栏上是毛玻璃；也可以在设置里固定一种。
 - **可选的 Dock 图标。** 点它打开设置；右键可以展开灵动岛、调整菜单栏布局。
+- **实时活动。** 岛也可以当真正的灵动岛用：下载进度、计时、构建结果挂在刘海两侧，需要提醒时自己弹出来，
+  还带发光、流光、彩带这些特效。别的 App 和脚本都能接进来，见下面。
+
+## 实时活动
+
+别的 App、脚本、命令行都可以往岛上放东西。岛民自己的可执行文件带上命令就是命令行：
+
+```sh
+sudo ln -sf /Applications/Islander.app/Contents/MacOS/Islander /usr/local/bin/islander
+
+islander notify "构建成功" "用时 42 秒" --symbol checkmark.circle.fill --tint green --effect confetti
+islander run -- make build        # 跑的时候岛上挂着计时，跑完弹出成功或失败
+islander timer 5m "泡面"           # 倒计时，到点时岛自己弹出来
+islander show --id dl --title "下载 Xcode.xip" --symbol arrow.down.circle.fill --progress 0.4
+```
+
+Mac App 可以用仓库里的 Swift 库 `IslanderKit`；其他语言直接往一个本机套接字写 JSON，一行一条。
+接进来的 App 只给数据，画由岛民来画；动画都交给系统的渲染服务并限了帧率，实测的开销写在文档里。
+完整说明见[接口文档](docs/API.zh-CN.md)。在「设置 › 实时活动」里可以整个关掉，或者单独关掉某个 App。
 
 ## 安装
 

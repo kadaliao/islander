@@ -19,6 +19,8 @@ targets:
     platform: macOS
     sources:
       - path: Islander
+      # 给其他 App 用的 Swift 客户端库（Package.swift 里的 IslanderKit）。岛民自己的命令行也用它连过来
+      - path: Sources/IslanderKit
     info:
       path: Islander/App/Info.plist
       properties:

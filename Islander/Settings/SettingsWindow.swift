@@ -2,14 +2,14 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// 岛民的设置窗口：通用、菜单栏布局、灵动岛、权限、关于。
+/// 岛民的设置窗口：通用、菜单栏布局、灵动岛、实时活动、权限、关于。
 /// 从菜单栏图标的右键菜单、Dock 图标、⌘, 打开；首次启动缺权限时自动打开到"权限"页。
 @MainActor
 final class SettingsController {
     static let shared = SettingsController()
 
     enum Pane: String, CaseIterable, Identifiable {
-        case general, layout, island, permissions, about
+        case general, layout, island, activities, permissions, about
 
         var id: String { rawValue }
 
@@ -18,6 +18,7 @@ final class SettingsController {
             case .general: "通用"
             case .layout: "菜单栏布局"
             case .island: "灵动岛"
+            case .activities: "实时活动"
             case .permissions: "权限"
             case .about: "关于岛民"
             }
@@ -28,6 +29,7 @@ final class SettingsController {
             case .general: "gearshape.fill"
             case .layout: "menubar.rectangle"
             case .island: "capsule.fill"
+            case .activities: "livephoto"
             case .permissions: "lock.shield.fill"
             case .about: "info.circle.fill"
             }
@@ -38,6 +40,7 @@ final class SettingsController {
             case .general: .gray
             case .layout: .blue
             case .island: .black
+            case .activities: .purple
             case .permissions: .green
             case .about: .orange
             }
@@ -126,6 +129,7 @@ private struct SettingsView: View {
                 case .general: GeneralPane()
                 case .layout: LayoutPane()
                 case .island: IslandPane()
+                case .activities: ActivitiesPane()
                 case .permissions: PermissionsPane()
                 case .about: AboutPane()
                 }
