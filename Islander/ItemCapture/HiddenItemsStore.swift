@@ -145,8 +145,8 @@ final class HiddenItemsStore {
     /// 至少完成过一次全量扫描（区分"正在读取"和"没有隐藏的图标"）
     private(set) var hasScanned = false
     private(set) var stats = Stats()
-    /// 每块屏幕菜单栏的深浅，键是菜单栏顶边的 CG y 坐标
-    private(set) var rowStyles: [Int: IslandStyle] = [:]
+    /// 每块屏幕菜单栏的深浅。不能用菜单栏顶边的 y 当键：两块屏幕顶边对齐时会混在一起
+    private(set) var menuBarStyles: [CGDirectDisplayID: IslandStyle] = [:]
 
     /// 调试：用占位图标代替真实内容
     var previewPlaceholders = false
@@ -191,7 +191,7 @@ final class HiddenItemsStore {
     @ObservationIgnored private var periodic: Task<Void, Never>?
     @ObservationIgnored private var separatorSettling: Task<Void, Never>?
     /// 每块屏幕上次读过的壁纸（路径 + 修改时间），变了才重新估算深浅
-    @ObservationIgnored private var wallpaperKeys: [Int: WallpaperTone.Key] = [:]
+    @ObservationIgnored private var wallpaperKeys: [CGDirectDisplayID: WallpaperTone.Key] = [:]
     /// 第一次全量扫描完成之前，增量扫描不知道哪些 App 有图标，结果不可信
     @ObservationIgnored private var didFullScan = false
 
@@ -213,8 +213,8 @@ final class HiddenItemsStore {
     /// 调试：强制所有岛用某种配色
     var debugStyleOverride: IslandStyle?
 
-    func style(forRowTop top: CGFloat) -> IslandStyle {
-        debugStyleOverride ?? AppSettings.shared.islandAppearance.fixedStyle ?? rowStyles[Int(top.rounded())] ?? .dark
+    func style(forDisplay id: CGDirectDisplayID) -> IslandStyle {
+        debugStyleOverride ?? AppSettings.shared.islandAppearance.fixedStyle ?? menuBarStyles[id] ?? .dark
     }
 
     // MARK: - 启动
@@ -401,7 +401,7 @@ final class HiddenItemsStore {
         let canCapture = Permissions.shared.screenRecording && !Self.isScreenLocked
         let force = pendingForceCapture && canCapture
         if canCapture { pendingForceCapture = false }
-        let islandRows = ScreenManager.shared.controllers.map(\.geometry.menuBarRowTop)
+        let islands = ScreenManager.shared.controllers.map(\.geometry)
         let changedWallpapers = changedWallpapers()
         let cachedWidths = icons.mapValues(\.width)
         let clippedWidths = clippedWidths
@@ -426,7 +426,7 @@ final class HiddenItemsStore {
                                                  alwaysHiddenValid: settled && showedAlwaysHidden)
                 await self.finishRefresh(result: result, items: layout.items, hiddenIDs: layout.hidden,
                                          beyondIDs: layout.beyond, capturable: layout.capturable, agentBars: agentBars,
-                                         canCapture: canCapture, force: force, method: method, islandRows: islandRows,
+                                         canCapture: canCapture, force: force, method: method, islands: islands,
                                          changedWallpapers: changedWallpapers, cachedWidths: cachedWidths,
                                          clippedWidths: clippedWidths, showAll: showAll, editingLayout: editingLayout,
                                          staleIDs: staleIDs)
@@ -460,7 +460,7 @@ final class HiddenItemsStore {
                                              force: force, recapture: recapture)
                 // 探针只在强制重截时发：截不到（那一行不是活动行）也不会每 10 秒重试一次
                 if force {
-                    requests += Self.probeRequests(result, rows: islandRows)
+                    requests += Self.probeRequests(result, islands: islands)
                 }
             }
             // 先按新位置更新顺序和分区：截图可能要等好一会儿，刚移动过的图标不该先跳回原处
@@ -485,8 +485,9 @@ final class HiddenItemsStore {
     /// macOS 27 的一轮刷新：截图、更新列表。和上面 macOS 26 的流程一样，只是截图从整条菜单栏的窗口里裁
     private func finishRefresh(result: MenuBarScanner.Result, items: [MenuBarItem], hiddenIDs: Set<String>,
                                beyondIDs: Set<String>, capturable: Set<String>, agentBars: [StatusBarRows.Window],
-                               canCapture: Bool, force: Bool, method: ItemImageCapturer.Method, islandRows: [CGFloat],
-                               changedWallpapers: [(row: Int, key: WallpaperTone.Key)], cachedWidths: [String: CGFloat],
+                               canCapture: Bool, force: Bool, method: ItemImageCapturer.Method, islands: [NotchGeometry],
+                               changedWallpapers: [(display: CGDirectDisplayID, key: WallpaperTone.Key)],
+                               cachedWidths: [String: CGFloat],
                                clippedWidths: [String: CGFloat], showAll: Bool, editingLayout: Bool,
                                staleIDs: Set<String>) async {
         let hidden = items.filter { hiddenIDs.contains($0.id) }
@@ -497,8 +498,9 @@ final class HiddenItemsStore {
             let recapture = staleIDs.subtracting(hiddenIDs)
             requests = Self.iconRequests(toCapture, cachedWidths: cachedWidths, clippedWidths: clippedWidths,
                                          force: force, recapture: recapture, agentBars: agentBars)
-            if force, let toggle = result.toggle, let bar = agentBars.first(where: { $0.frame.contains(toggle.center) }) {
-                requests.append(.init(key: "probe:\(Int(bar.frame.minY.rounded()))", windowID: bar.id,
+            if force, let toggle = result.toggle, let bar = agentBars.first(where: { $0.frame.contains(toggle.center) }),
+               let island = islands.first(where: { $0.cgScreenFrame.contains(toggle.center) }) {
+                requests.append(.init(key: "probe:\(island.displayID)", windowID: bar.id,
                                       windowFrame: bar.frame, crop: toggle,
                                       region: Self.region(of: toggle, in: bar)))
             }
@@ -642,37 +644,38 @@ final class HiddenItemsStore {
     }
 
     /// 有岛的屏幕里，壁纸换过（或还没读过）的那些
-    private func changedWallpapers() -> [(row: Int, key: WallpaperTone.Key)] {
+    private func changedWallpapers() -> [(display: CGDirectDisplayID, key: WallpaperTone.Key)] {
         ScreenManager.shared.controllers.compactMap { controller in
-            let geometry = controller.geometry
-            guard let screen = NSScreen.screens.first(where: { $0.displayID == geometry.displayID }),
+            let display = controller.geometry.displayID
+            guard let screen = NSScreen.screens.first(where: { $0.displayID == display }),
                   let url = NSWorkspace.shared.desktopImageURL(for: screen)
             else { return nil }
-            let row = Int(geometry.menuBarRowTop.rounded())
             let key = WallpaperTone.key(for: url)
-            return wallpaperKeys[row] == key ? nil : (row, key)
+            return wallpaperKeys[display] == key ? nil : (display, key)
         }
     }
 
     @concurrent
-    private nonisolated static func estimate(_ wallpapers: [(row: Int, key: WallpaperTone.Key)]) async -> [Int: IslandStyle] {
-        var styles: [Int: IslandStyle] = [:]
+    private nonisolated static func estimate(_ wallpapers: [(display: CGDirectDisplayID, key: WallpaperTone.Key)]) async
+        -> [CGDirectDisplayID: IslandStyle] {
+        var styles: [CGDirectDisplayID: IslandStyle] = [:]
         for wallpaper in wallpapers {
-            styles[wallpaper.row] = WallpaperTone.style(forWallpaperAt: wallpaper.key.url)
+            styles[wallpaper.display] = WallpaperTone.style(forWallpaperAt: wallpaper.key.url)
         }
         return styles
     }
 
-    private func applyWallpapers(_ wallpapers: [(row: Int, key: WallpaperTone.Key)], styles: [Int: IslandStyle]) {
+    private func applyWallpapers(_ wallpapers: [(display: CGDirectDisplayID, key: WallpaperTone.Key)],
+                                 styles: [CGDirectDisplayID: IslandStyle]) {
         for wallpaper in wallpapers {
-            wallpaperKeys[wallpaper.row] = wallpaper.key
+            wallpaperKeys[wallpaper.display] = wallpaper.key
         }
         guard !styles.isEmpty else { return }
-        var newStyles = rowStyles
+        var newStyles = menuBarStyles
         styles.forEach { newStyles[$0.key] = $0.value }
-        guard newStyles != rowStyles else { return }
+        guard newStyles != menuBarStyles else { return }
         log.info("壁纸变了，菜单栏深浅 \(styles.map { "\($0.key):\($0.value == .light ? "浅" : "深")" }, privacy: .public)")
-        withAnimation(.easeInOut(duration: 0.3)) { rowStyles = newStyles }
+        withAnimation(.easeInOut(duration: 0.3)) { menuBarStyles = newStyles }
     }
 
     /// 只截新出现的、宽度变了的、指定要重截的图标（强制时全截）
@@ -701,12 +704,11 @@ final class HiddenItemsStore {
     /// 探针：岛民开关是单色模板图标，截它在某块屏幕菜单栏上的样子，就知道那块菜单栏的深浅。
     /// 实测只有活动的那一行截得到内容（其他行截出来是透明的），截不到时以壁纸估算为准
     private nonisolated static func probeRequests(_ result: MenuBarScanner.Result,
-                                                  rows: [CGFloat]) -> [ItemImageCapturer.Request] {
+                                                  islands: [NotchGeometry]) -> [ItemImageCapturer.Request] {
         guard let toggle = result.toggle, let window = result.rows.window(containing: toggle.center) else { return [] }
-        return rows.compactMap { top in
-            let key = Int(top.rounded())
-            guard let copy = result.rows.counterpart(of: window, inRowTop: top) else { return nil }
-            return .init(key: "probe:\(key)", windowID: copy.id, windowFrame: copy.frame, crop: nil)
+        return islands.compactMap { island in
+            guard let copy = result.rows.counterpart(of: window, on: island.cgScreenFrame) else { return nil }
+            return .init(key: "probe:\(island.displayID)", windowID: copy.id, windowFrame: copy.frame, crop: nil)
         }
     }
 
@@ -722,11 +724,11 @@ final class HiddenItemsStore {
             return
         }
 
-        var newStyles = rowStyles
+        var newStyles = menuBarStyles
         for (key, capture) in captured where key.hasPrefix("probe:") {
-            if let row = Int(key.dropFirst("probe:".count)),
+            if let display = CGDirectDisplayID(key.dropFirst("probe:".count)),
                let style = IconAppearance.style(ofMenuBarShowing: capture.image) {
-                newStyles[row] = style
+                newStyles[display] = style
             }
         }
 
@@ -793,10 +795,10 @@ final class HiddenItemsStore {
         Self.dumpIfRequested(captured)
 
         hasScanned = true
-        guard newItems != allItems || newStyles != rowStyles else { return }
+        guard newItems != allItems || newStyles != menuBarStyles else { return }
         withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
             allItems = newItems
-            rowStyles = newStyles
+            menuBarStyles = newStyles
         }
     }
 

@@ -100,7 +100,7 @@ final class NotchViewModel {
 
     /// 跟随这块屏幕菜单栏的深浅：深色是纯黑的岛，浅色是毛玻璃
     var style: IslandStyle {
-        HiddenItemsStore.shared.style(forRowTop: geometry.menuBarRowTop)
+        HiddenItemsStore.shared.style(forDisplay: geometry.displayID)
     }
 
     var content: IslandContent {
@@ -145,8 +145,8 @@ final class NotchViewModel {
             widths = []
             minimumWidth = 300
         }
-        return NotchLayout(notchSize: geometry.notchSize, tuning: tuning, itemWidths: widths,
-                           minimumContentWidth: minimumWidth, maxRowWidth: maxRowWidth)
+        return NotchLayout(notchSize: geometry.notchSize, hidesWhenCollapsed: geometry.hidesWhenCollapsed,
+                           tuning: tuning, itemWidths: widths, minimumContentWidth: minimumWidth, maxRowWidth: maxRowWidth)
     }
 
     func expand() {

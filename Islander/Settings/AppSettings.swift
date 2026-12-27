@@ -39,6 +39,7 @@ final class AppSettings {
     private enum Key {
         static let showInDock = "showInDock"
         static let islandAppearance = "islandAppearance"
+        static let showsOnExternalDisplays = "showsOnExternalDisplays"
     }
 
     /// 在 Dock 里常驻一个图标：点它打开设置，右键是常用操作
@@ -56,14 +57,24 @@ final class AppSettings {
         }
     }
 
+    /// 没有刘海的外接显示器上也能展开岛（指针移到屏幕顶部中间）
+    var showsOnExternalDisplays: Bool {
+        didSet {
+            guard showsOnExternalDisplays != oldValue else { return }
+            UserDefaults.standard.set(showsOnExternalDisplays, forKey: Key.showsOnExternalDisplays)
+            ScreenManager.shared.rebuild()
+        }
+    }
+
     /// 登录时自动启动（系统"登录项"里的岛民）
     private(set) var launchAtLogin = false
     /// 用户需要去系统设置里批准登录项
     private(set) var launchAtLoginNeedsApproval = false
 
     private init() {
-        UserDefaults.standard.register(defaults: [Key.showInDock: true])
+        UserDefaults.standard.register(defaults: [Key.showInDock: true, Key.showsOnExternalDisplays: true])
         showInDock = UserDefaults.standard.bool(forKey: Key.showInDock)
+        showsOnExternalDisplays = UserDefaults.standard.bool(forKey: Key.showsOnExternalDisplays)
         islandAppearance = IslandAppearance(
             rawValue: UserDefaults.standard.string(forKey: Key.islandAppearance) ?? ""
         ) ?? .automatic

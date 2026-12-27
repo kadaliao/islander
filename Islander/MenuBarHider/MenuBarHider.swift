@@ -637,12 +637,12 @@ final class MenuBarHider: NSObject {
         return max(screen.frame.maxX - frame.minX - 12, 1)
     }
 
-    /// 开关图标在某一行菜单栏（顶边 CG y 坐标）里的窗口。多屏时每一行各有一个
-    func toggleWindow(inRowTop top: CGFloat) -> StatusBarRows.Window? {
+    /// 开关图标在某块屏幕（CG 全局坐标）的菜单栏里的窗口。多屏时每块屏幕各有一个
+    func toggleWindow(on screen: CGRect) -> StatusBarRows.Window? {
         guard let frame = Self.settledFrames([toggleItem])?.first, let primary = NSScreen.screens.first else { return nil }
         let center = CGPoint(x: frame.midX, y: primary.frame.maxY - frame.midY)
         let rows = StatusBarRows.current()
-        return rows.window(containing: center).flatMap { rows.counterpart(of: $0, inRowTop: top) }
+        return rows.window(containing: center).flatMap { rows.counterpart(of: $0, on: screen) }
     }
 
     /// 接下来一小段时间不响应对开关的点击（岛民自己为了切换活动菜单栏往它身上发了一次点击）
@@ -783,7 +783,7 @@ final class MenuBarHider: NSObject {
     private static let islandGap: CGFloat = 6
 
     /// 菜单栏上状态栏图标最左能排到哪里（CG x）：前台 App 菜单的右边，有刘海时至少在刘海右边。
-    /// 没刘海、岛民画了虚拟岛的屏幕上，一并给出岛的水平范围
+    /// 没刘海、岛民画了虚拟岛的屏幕上，一并给出岛的水平范围（收起时不画的岛不占地方，不算）
     private static func statusArea(near x: CGFloat) -> (left: CGFloat, virtualIsland: CGRect?)? {
         guard let screen = NSScreen.screens.first(where: { $0.frame.minX <= x && x <= $0.frame.maxX + 1 }) else { return nil }
         var left = screen.frame.minX
@@ -795,7 +795,7 @@ final class MenuBarHider: NSObject {
         }
         let island = ScreenManager.shared.controllers
             .map(\.geometry)
-            .first { !$0.isPhysical && $0.displayID == screen.displayID }
+            .first { !$0.isPhysical && !$0.hidesWhenCollapsed && $0.displayID == screen.displayID }
             .map(\.notchRect)
         return (left, island)
     }

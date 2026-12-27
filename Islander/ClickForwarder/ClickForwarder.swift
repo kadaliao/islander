@@ -172,7 +172,7 @@ final class ClickForwarder {
             let rows = StatusBarRows.current()
             let shownWindow = Self.window(of: item, at: shown, in: rows)
             let others = shownWindow.map { window in
-                bars.compactMap { rows.counterpart(of: window, inRowTop: $0.screen.minY) }
+                bars.compactMap { rows.counterpart(of: window, on: $0.screen) }
                     .filter { $0.id != window.id && $0.isOnScreen }
             } ?? []
             for candidate in [shownWindow].compactMap({ $0 }) + others {
@@ -290,8 +290,11 @@ final class ClickForwarder {
                           anchor: CGRect, pids: Set<pid_t>) async {
         let bars = PopupRelocator.menuBars()
         let destination = PopupRelocator.Destination(under: anchor, of: model)
-        // 图标所在的那一行：窗口服务器给的图标位置在哪块屏幕的菜单栏高度上
-        let bar = bars.first { abs(itemFrame.midY - $0.screen.minY) < 45 }
+        // 图标所在的那一行：窗口服务器给的图标位置在哪块屏幕的菜单栏高度上。
+        // 屏幕顶边对齐时光看高度分不出来（图标还可能在屏幕外），看活动行在哪块屏幕上
+        let candidates = bars.filter { abs(itemFrame.midY - $0.screen.minY) < 45 }
+        var bar = candidates.first
+        if candidates.count > 1, let active = await activeBar(in: candidates) { bar = active }
         var moved = false
         if let destination, let bar {
             moved = await PopupRelocator.relocate(opened, of: item.element, pid: item.pid, anchoredTo: itemFrame,
@@ -322,16 +325,12 @@ final class ClickForwarder {
         let home = bars.first { $0.screen == destination?.screen }
 
         // 多屏时点开的位置跟着活动的那一行菜单栏走：活动行不在岛所在的屏幕上，就先切过来
-        // （跨屏挪过来的系统面板不显示，只能让它一开始就弹在这块屏幕上）。
-        // 时钟永远在屏幕上，它报告的位置在哪一行，哪一行就是活动行
-        let clock = HiddenItemsStore.shared.allItems.first { $0.id.hasSuffix("|com.apple.menuextra.clock") }?.source.element
+        // （跨屏挪过来的系统面板不显示，只能让它一开始就弹在这块屏幕上）
         var activeBar = home
-        if bars.count > 1, let home, let reference = clock {
+        if bars.count > 1, let home {
             var activated = false
             for _ in 0..<25 {
-                guard let frame = await scanner.frame(of: reference),
-                      let bar = bars.first(where: { $0.holds(frame) })
-                else { break }
+                guard let bar = await self.activeBar(in: bars) else { break }
                 activeBar = bar
                 if bar.screen == home.screen { break }
                 if !activated {
@@ -491,9 +490,14 @@ final class ClickForwarder {
     private static func window(of item: MenuBarItem, at frame: CGRect, in rows: StatusBarRows) -> StatusBarRows.Window? {
         let known = item.windowID ?? HiddenItemsStore.shared.itemWindows[item.id]
         if let known, let window = rows.windows.first(where: { $0.id == known && $0.frame.width < 1000 }) {
-            // 多屏时每一行都有一份，点活动行（辅助功能报告的那一行）里的
-            if abs(window.frame.midY - frame.midY) < window.frame.height / 2 { return window }
-            if let counterpart = rows.counterpart(of: window, inRowTop: frame.minY) { return counterpart }
+            // 多屏时每块屏幕都有一份，点活动行（辅助功能报告的那一行）里的。顶边对齐的屏幕高度一样，再按横向取最近的
+            let sameRow = abs(window.frame.midY - frame.midY) < window.frame.height / 2
+            let top = sameRow ? window.frame.minY : frame.minY
+            let copies = (sameRow ? [window] : [])
+                + rows.screens.compactMap { rows.counterpart(of: window, on: $0, rowTop: top) }
+            if let nearest = copies.min(by: { abs($0.frame.midX - frame.midX) < abs($1.frame.midX - frame.midX) }) {
+                return nearest
+            }
         }
         return rows.window(containing: frame.center)
     }
@@ -514,11 +518,20 @@ final class ClickForwarder {
 
     // MARK: - 多屏：切换活动菜单栏
 
+    /// 活动的那一行菜单栏在哪块屏幕上：时钟永远在屏幕上，它报告的位置在哪一行，哪一行就是活动行
+    private func activeBar(in bars: [PopupRelocator.MenuBar]) async -> PopupRelocator.MenuBar? {
+        let store = HiddenItemsStore.shared
+        guard let clock = store.allItems.first(where: { $0.id.hasSuffix("|com.apple.menuextra.clock") })?.source.element,
+              let frame = await store.scanner.frame(of: clock)
+        else { return nil }
+        return bars.first { $0.holds(frame) }
+    }
+
     /// 让某块屏幕的菜单栏变成活动行：往那一行里岛民自己的开关图标发一次定向点击（不动光标）。
     /// 实测（macOS 26.7）：点非活动行里的状态栏图标，系统只是把那一行变成活动行，点击本身不会送到图标；
     /// 大约一秒内没有菜单 / 弹窗打开就又切回去。保险起见这期间开关忽略点击。
     private func activateMenuBar(of bar: PopupRelocator.MenuBar) async -> Bool {
-        guard let window = MenuBarHider.shared.toggleWindow(inRowTop: bar.screen.minY) else { return false }
+        guard let window = MenuBarHider.shared.toggleWindow(on: bar.screen) else { return false }
         MenuBarHider.shared.ignoreToggleClicks(for: 0.6)
         await Self.postClick(.left, at: window.frame.center, window: window.id, pid: window.ownerPID)
         return true

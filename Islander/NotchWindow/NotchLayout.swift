@@ -19,7 +19,10 @@ struct NotchLayout: Equatable {
     /// 每一行包含哪些条目（下标区间）。图标太多时换行
     let rows: [Range<Int>]
 
+    /// - Parameter hidesWhenCollapsed: 收起时什么都不画（见 NotchGeometry）。
+    ///   外形缩成 0 高：展开时从屏幕上沿长出来，收起时缩回去，不用另外做淡入淡出
     init(notchSize: CGSize,
+         hidesWhenCollapsed: Bool,
          tuning: AnimationTuning,
          itemWidths: [CGFloat],
          minimumContentWidth: CGFloat = 0,
@@ -28,7 +31,7 @@ struct NotchLayout: Equatable {
 
         collapsed = NotchShape(
             width: notchSize.width + tuning.collapsedWidthAdjust,
-            height: notchSize.height + tuning.collapsedHeightAdjust,
+            height: hidesWhenCollapsed ? 0 : notchSize.height + tuning.collapsedHeightAdjust,
             bottomRadius: tuning.collapsedBottomRadius,
             shoulderRadius: 0
         )
