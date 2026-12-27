@@ -108,7 +108,7 @@ final class NotchViewModel {
 
     /// 跟随这块屏幕菜单栏的深浅：深色是纯黑的岛，浅色是毛玻璃
     var style: IslandStyle {
-        HiddenItemsStore.shared.style(forRowTop: geometry.menuBarRowTop)
+        HiddenItemsStore.shared.style(forDisplay: geometry.displayID)
     }
 
     var content: IslandContent {
@@ -140,6 +140,8 @@ final class NotchViewModel {
     /// 岛此刻的形态。鼠标移上来（或者被锁定）时展开；否则有活动就露出耳朵，有活动正弹出来就亮它的卡片
     var presentation: IslandPresentation {
         if isExpanded { return .expanded }
+        // 收起时什么都不画的岛（外接屏）也不露活动：主岛上已经有了，这里展开后才看得到卡片
+        if geometry.hidesWhenCollapsed { return .hidden }
         let center = ActivityCenter.shared
         if center.bannerKey != nil { return .banner }
         return center.activities.isEmpty ? .hidden : .compact
@@ -154,6 +156,8 @@ final class NotchViewModel {
 
     /// 整座岛跟着谁的特效走：正弹出来的那个，否则排最前面的
     var ambientEffect: AmbientEffect? {
+        // 收起后什么都不画的岛，外形缩完就把特效图层撤掉，不白跑动画
+        if geometry.hidesWhenCollapsed, !cardsAreLive { return nil }
         guard let effect = (bannerActivity ?? frontActivity)?.ambient, AppSettings.shared.effectsAllowed else { return nil }
         return effect
     }
@@ -200,14 +204,15 @@ final class NotchViewModel {
         // 有卡片时，"还没有藏起来的图标"这类提示就不占地方了
         var showsIcons = true
         if case .message = content, !cards.isEmpty { showsIcons = false }
-        return NotchLayout(notchSize: geometry.notchSize, tuning: tuning, itemWidths: widths,
+        return NotchLayout(notchSize: geometry.notchSize, hidesWhenCollapsed: geometry.hidesWhenCollapsed,
+                           tuning: tuning, itemWidths: widths,
                            minimumContentWidth: minimumWidth, maxRowWidth: maxRowWidth,
                            showsIcons: showsIcons, activities: activities)
     }
 
     func expand() {
         guard !isExpanded else { return }
-        handoffKey = ActivityCenter.shared.bannerKey
+        handoffKey = presentation == .banner ? ActivityCenter.shared.bannerKey : nil
         cardsSleep?.cancel()
         cardsAreLive = true
         withAnimation(tuning.expandAnimation) {

@@ -39,6 +39,7 @@ final class AppSettings {
     private enum Key {
         static let showInDock = "showInDock"
         static let islandAppearance = "islandAppearance"
+        static let showsOnExternalDisplays = "showsOnExternalDisplays"
         static let liveActivities = "liveActivitiesEnabled"
         static let effects = "effectsEnabled"
         static let api = "apiEnabled"
@@ -102,6 +103,15 @@ final class AppSettings {
         }
     }
 
+    /// 没有刘海的外接显示器上也能展开岛（指针移到屏幕顶部中间）
+    var showsOnExternalDisplays: Bool {
+        didSet {
+            guard showsOnExternalDisplays != oldValue else { return }
+            UserDefaults.standard.set(showsOnExternalDisplays, forKey: Key.showsOnExternalDisplays)
+            ScreenManager.shared.rebuild()
+        }
+    }
+
     /// 登录时自动启动（系统"登录项"里的岛民）
     private(set) var launchAtLogin = false
     /// 用户需要去系统设置里批准登录项
@@ -109,9 +119,11 @@ final class AppSettings {
 
     private init() {
         UserDefaults.standard.register(defaults: [
-            Key.showInDock: true, Key.liveActivities: true, Key.effects: true, Key.api: true, Key.chargingActivity: true,
+            Key.showInDock: true, Key.showsOnExternalDisplays: true,
+            Key.liveActivities: true, Key.effects: true, Key.api: true, Key.chargingActivity: true,
         ])
         showInDock = UserDefaults.standard.bool(forKey: Key.showInDock)
+        showsOnExternalDisplays = UserDefaults.standard.bool(forKey: Key.showsOnExternalDisplays)
         liveActivitiesEnabled = UserDefaults.standard.bool(forKey: Key.liveActivities)
         effectsEnabled = UserDefaults.standard.bool(forKey: Key.effects)
         apiEnabled = UserDefaults.standard.bool(forKey: Key.api)

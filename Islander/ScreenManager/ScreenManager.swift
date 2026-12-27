@@ -1,8 +1,8 @@
 import AppKit
 
 /// 给每块需要的屏幕建一个岛窗口，显示器配置变化时重建。
-/// 阶段 1：有真刘海的屏幕各一个；一个都没有时，在主屏画虚拟刘海兜底。
-/// 阶段 4 在这里加虚拟刘海模式、合盖、全屏 / 自动隐藏菜单栏等处理。
+/// 有真刘海的屏幕各一个；一个都没有时，在主屏画虚拟刘海兜底。
+/// 其余屏幕（外接显示器）平时什么都不画，指针移到顶部中间才展开，可以在设置里关掉。
 @MainActor
 final class ScreenManager {
     static let shared = ScreenManager()
@@ -35,11 +35,25 @@ final class ScreenManager {
         mouse.start()
     }
 
-    func rebuild() {
-        var targets = NSScreen.screens.compactMap(NotchGeometry.init(physicalNotchOn:))
-        if targets.isEmpty, let main = NSScreen.main, let virtual = NotchGeometry(virtualNotchOn: main) {
+    /// 哪些屏幕要有岛，真刘海的排在前面
+    private static func targets() -> [NotchGeometry] {
+        let screens = NSScreen.screens
+        var targets = screens.compactMap(NotchGeometry.init(physicalNotchOn:))
+        // 主屏要用 screens.first：NSScreen.main 跟着键盘焦点走，在设置里切开关时岛会跳到设置窗口所在的屏幕
+        if targets.isEmpty, let primary = screens.first,
+           let virtual = NotchGeometry(virtualNotchOn: primary, hidesWhenCollapsed: false) {
             targets = [virtual]
         }
+        guard AppSettings.shared.showsOnExternalDisplays else { return targets }
+        // 关掉「显示器具有单独的空间」时只有主屏有菜单栏，别的屏幕上打不开图标的菜单
+        let withMenuBar = NSScreen.screensHaveSeparateSpaces ? screens : Array(screens.prefix(1))
+        return targets + withMenuBar
+            .compactMap { NotchGeometry(virtualNotchOn: $0, hidesWhenCollapsed: true) }
+            .filter { virtual in !targets.contains { $0.displayID == virtual.displayID } }
+    }
+
+    func rebuild() {
+        let targets = Self.targets()
 
         // 几何没变的窗口保留，避免插拔显示器时无关的岛闪一下
         var kept: [NotchWindowController] = []
@@ -55,7 +69,8 @@ final class ScreenManager {
             if isPinned { controller.setPinned(true) }
             kept.append(controller)
         }
-        controllers = kept
+        // 按 targets 的顺序排：合盖再开盖时内置屏的岛是后建的，也要排回最前面
+        controllers = targets.compactMap { geometry in kept.first { $0.geometry == geometry } }
     }
 
     // MARK: - 菜单 / 设置用
@@ -63,11 +78,14 @@ final class ScreenManager {
     func expandAll() { controllers.forEach { $0.expand() } }
     func collapseAll() { controllers.forEach { $0.collapse() } }
 
+    /// 菜单里的「展开 / 收起灵动岛」。只展开指针所在屏幕的，免得几块屏幕一起弹出来
     func toggleAll() {
         if controllers.contains(where: { $0.model.isExpanded }) {
             collapseAll()
         } else {
-            expandAll()
+            let point = NSEvent.mouseLocation
+            let current = controllers.first { NSMouseInRect(point, $0.geometry.screenFrame, false) }
+            (current ?? controllers.first)?.expand()
         }
     }
 

@@ -239,6 +239,8 @@ final class NotchWindowController {
 
     /// 一次性的特效
     func play(_ effect: IslandEffect, tint: IslandTint?) {
+        // 收起时什么都不画的岛不放：pulse 会凭空鼓出一条，彩带会落在全屏的画面上
+        guard !geometry.hidesWhenCollapsed || model.isExpanded else { return }
         switch effect {
         case .pulse: model.pulse()
         case .shake: shake()

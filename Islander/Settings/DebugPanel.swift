@@ -115,8 +115,8 @@ private struct DebugPanelView: View {
                         .monospacedDigit()
                 }
                 LabeledContent("菜单栏深浅") {
-                    Text(items.rowStyles.isEmpty ? "未知" : items.rowStyles.sorted { $0.key < $1.key }
-                        .map { "y=\($0.key) \($0.value == .light ? "浅色" : "深色")" }.joined(separator: "，"))
+                    Text(items.menuBarStyles.isEmpty ? "未知" : items.menuBarStyles.sorted { $0.key < $1.key }
+                        .map { "屏幕 \($0.key) \($0.value == .light ? "浅色" : "深色")" }.joined(separator: "，"))
                 }
                 if !items.items.isEmpty {
                     ScrollView(.horizontal) {

@@ -19,10 +19,13 @@ struct StatusBarRows: Sendable {
     }
 
     let windows: [Window]
+    /// 读窗口时的各块屏幕
+    let screens: [CGRect]
 
     static func current() -> StatusBarRows {
+        let screens = activeScreens()
         guard let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] else {
-            return StatusBarRows(windows: [])
+            return StatusBarRows(windows: [], screens: screens)
         }
         let statusLayer = Int(CGWindowLevelForKey(.statusWindow))
         let windows: [Window] = list.compactMap { info in
@@ -36,7 +39,16 @@ struct StatusBarRows: Sendable {
             return Window(id: number.uint32Value, frame: frame, ownerPID: pid, isOnScreen: onScreen,
                           name: info[kCGWindowName as String] as? String)
         }
-        return StatusBarRows(windows: windows)
+        return StatusBarRows(windows: windows, screens: screens)
+    }
+
+    /// 每块屏幕的位置（CG 全局坐标）。CG 接口在后台线程也能用
+    static func activeScreens() -> [CGRect] {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return [] }
+        var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &displays, &count) == .success else { return [] }
+        return displays.prefix(Int(count)).map { CGDisplayBounds($0) }
     }
 
     /// 某一行（菜单栏顶边 y）的所有窗口，从左到右。
@@ -49,6 +61,34 @@ struct StatusBarRows: Sendable {
             byFrame[key] = window
         }
         return byFrame.values.sorted { $0.frame.minX < $1.frame.minX }
+    }
+
+    /// 菜单栏在这个高度上的屏幕。菜单栏自动收起时图标停在屏幕顶边上方一点，也算
+    private func screens(near top: CGFloat) -> [CGRect] {
+        screens.filter { abs($0.minY - top) <= 50 }
+    }
+
+    /// 某一行里属于某块屏幕的窗口。几块屏幕顶边对齐时它们的菜单栏在同一个 y 上，要靠横向位置分开。
+    /// 藏起来的图标被挤到所有屏幕外面，看位置分不出是哪块屏幕的：分隔符的右边缘还在屏幕上，
+    /// 从它开始沿着首尾相接的边往左找
+    private func row(top: CGFloat, on screen: CGRect) -> [Window] {
+        let all = row(top: top)
+        func holds(_ screen: CGRect, _ window: Window) -> Bool {
+            window.frame.maxX > screen.minX + 1 && window.frame.maxX <= screen.maxX + 1
+        }
+        let owners = screens(near: top).filter { screen in all.contains { holds(screen, $0) } }
+        guard owners.count > 1 else {
+            // 只有一块屏幕的：整行都是它的，不用分
+            return owners.first.map { $0.contains(screen.center) } ?? true ? all : []
+        }
+        var result = all.filter { holds(screen, $0) }
+        var offscreen = all.filter { window in !owners.contains { holds($0, window) } }
+        while let index = offscreen.firstIndex(where: { window in
+            result.contains { abs($0.frame.minX - window.frame.maxX) < 1 }
+        }) {
+            result.append(offscreen.remove(at: index))
+        }
+        return result
     }
 
     /// 一行里真正排在菜单栏上的图标窗口，从左到右：从最右边（时钟）开始，沿着首尾相接的边一路往左。
@@ -74,16 +114,25 @@ struct StatusBarRows: Sendable {
             .min { $0.frame.width < $1.frame.width }
     }
 
-    /// 同一个图标在另一行里的窗口：各行里图标顺序相同、右对齐，按"从右数第几个"对应，宽度必须一致
-    func counterpart(of window: Window, inRowTop top: CGFloat) -> Window? {
-        if abs(window.frame.minY - top) < 1 { return window }
+    /// 同一个图标在某块屏幕（CG 全局坐标）的菜单栏里的窗口：各块屏幕上图标顺序相同、右对齐，
+    /// 按"从右数第几个"对应，宽度必须一致。本来就在这块屏幕上的原样返回
+    /// - Parameter rowTop: 那一行的顶边，默认贴着屏幕顶边；菜单栏自动收起时在屏幕上方一点，要另外给
+    func counterpart(of window: Window, on screen: CGRect, rowTop: CGFloat? = nil) -> Window? {
+        func isSame(_ other: Window) -> Bool { other.frame == window.frame }
+        let targetRow = row(top: rowTop ?? screen.minY, on: screen)
+        if targetRow.contains(where: isSame) { return window }
+        let top = window.frame.minY
+        let homes = screens(near: top)
+        let sourceRows = homes.isEmpty ? [row(top: top)] : homes.map { row(top: top, on: $0) }
+        // 屏幕顶边对齐、又认不出它是哪块屏幕的：不猜，对错了会点到别的图标上
+        guard let sourceRow = sourceRows.first(where: { $0.contains(where: isSame) }) else { return nil }
         // 隐藏状态下超宽的分隔符右边缘远在屏幕外，会把排名带偏，不参与排名
-        func ranked(_ top: CGFloat) -> [Window] {
-            row(top: top).filter { $0.frame.width < 1000 }.sorted { $0.frame.maxX > $1.frame.maxX }
+        func ranked(_ row: [Window]) -> [Window] {
+            row.filter { $0.frame.width < 1000 }.sorted { $0.frame.maxX > $1.frame.maxX }
         }
-        let source = ranked(window.frame.minY)
-        let target = ranked(top)
-        guard let rank = source.firstIndex(where: { $0.frame == window.frame }) else { return nil }
+        let source = ranked(sourceRow)
+        let target = ranked(targetRow)
+        guard let rank = source.firstIndex(where: isSame) else { return nil }
         // 偶尔有只出现在某一行的系统图标（比如录屏指示），允许错开一两位
         for offset in [0, -1, 1, -2, 2] {
             let index = rank + offset

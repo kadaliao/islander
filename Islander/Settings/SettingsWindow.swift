@@ -301,6 +301,13 @@ private struct IslandPane: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section {
+                Toggle("在外接显示器上也显示岛", isOn: $settings.showsOnExternalDisplays)
+            } footer: {
+                Text("外接显示器上平时什么都不显示，鼠标移到屏幕顶部正中间时岛才展开。没有带刘海的屏幕时，主屏上一直有一个虚拟刘海，不受这个开关影响。")
+                    .foregroundStyle(.secondary)
+            }
+
             Section("悬停") {
                 DelaySlider(title: "停留多久才展开", value: $tuning.tuning.hoverInDelay, range: 0...0.5,
                             defaultValue: AnimationTuning.defaults.hoverInDelay)

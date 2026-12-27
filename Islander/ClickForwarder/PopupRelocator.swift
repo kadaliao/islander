@@ -26,8 +26,7 @@ enum PopupRelocator {
             let geometry = model.geometry
             midX = anchor.isEmpty ? geometry.notchRect.midX : window.frame.minX + anchor.midX
             top = geometry.menuBarRowTop + model.layout.expanded.height + 4
-            screen = CGRect(x: geometry.screenFrame.minX, y: geometry.menuBarRowTop,
-                            width: geometry.screenFrame.width, height: geometry.screenFrame.height)
+            screen = geometry.cgScreenFrame
         }
     }
 
