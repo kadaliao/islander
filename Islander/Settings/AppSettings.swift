@@ -43,7 +43,6 @@ final class AppSettings {
         static let liveActivities = "liveActivitiesEnabled"
         static let effects = "effectsEnabled"
         static let api = "apiEnabled"
-        static let chargingActivity = "chargingActivityEnabled"
     }
 
     // MARK: - 实时活动
@@ -55,7 +54,7 @@ final class AppSettings {
             UserDefaults.standard.set(liveActivitiesEnabled, forKey: Key.liveActivities)
             if !liveActivitiesEnabled { ActivityCenter.shared.removeAll() }
             APIRouter.apply()
-            PowerActivity.shared.apply()
+            BuiltinActivities.apply()
         }
     }
 
@@ -73,13 +72,25 @@ final class AppSettings {
         }
     }
 
-    /// 自带的活动：接上电源时提示一下
-    var chargingActivityEnabled: Bool {
-        didSet {
-            guard chargingActivityEnabled != oldValue else { return }
-            UserDefaults.standard.set(chargingActivityEnabled, forKey: Key.chargingActivity)
-            PowerActivity.shared.apply()
-        }
+    /// 开着的自带活动（充电提示、下载进度……）
+    private(set) var builtinSources: Set<BuiltinSource>
+    /// 「日程开始前提醒」开着，但用户没允许岛民读取日历
+    var calendarAccessDenied = false
+
+    func isOn(_ source: BuiltinSource) -> Bool {
+        builtinSources.contains(source)
+    }
+
+    /// 这种自带活动现在该不该工作：实时活动的总开关和它自己的开关都开着
+    func isActive(_ source: BuiltinSource) -> Bool {
+        liveActivitiesEnabled && builtinSources.contains(source)
+    }
+
+    func set(_ source: BuiltinSource, on: Bool) {
+        guard builtinSources.contains(source) != on else { return }
+        if on { builtinSources.insert(source) } else { builtinSources.remove(source) }
+        UserDefaults.standard.set(on, forKey: source.defaultsKey)
+        BuiltinActivities.apply()
     }
 
     /// 现在能不能放特效：用户开着，而且系统没在省电、没开"减弱动态效果"
@@ -118,16 +129,18 @@ final class AppSettings {
     private(set) var launchAtLoginNeedsApproval = false
 
     private init() {
-        UserDefaults.standard.register(defaults: [
+        var defaults: [String: Any] = [
             Key.showInDock: true, Key.showsOnExternalDisplays: true,
-            Key.liveActivities: true, Key.effects: true, Key.api: true, Key.chargingActivity: true,
-        ])
+            Key.liveActivities: true, Key.effects: true, Key.api: true,
+        ]
+        for source in BuiltinSource.allCases { defaults[source.defaultsKey] = source.enabledByDefault }
+        UserDefaults.standard.register(defaults: defaults)
         showInDock = UserDefaults.standard.bool(forKey: Key.showInDock)
         showsOnExternalDisplays = UserDefaults.standard.bool(forKey: Key.showsOnExternalDisplays)
         liveActivitiesEnabled = UserDefaults.standard.bool(forKey: Key.liveActivities)
         effectsEnabled = UserDefaults.standard.bool(forKey: Key.effects)
         apiEnabled = UserDefaults.standard.bool(forKey: Key.api)
-        chargingActivityEnabled = UserDefaults.standard.bool(forKey: Key.chargingActivity)
+        builtinSources = Set(BuiltinSource.allCases.filter { UserDefaults.standard.bool(forKey: $0.defaultsKey) })
         islandAppearance = IslandAppearance(
             rawValue: UserDefaults.standard.string(forKey: Key.islandAppearance) ?? ""
         ) ?? .automatic

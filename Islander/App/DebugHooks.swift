@@ -26,6 +26,13 @@ private let log = Logger(subsystem: "com.kadaliao.islander", category: "debug")
 ///     com.kadaliao.islander.debug.pane      object = "页面名>PNG 路径"：不开窗口，把设置里的一页离屏画成图片（目前只有 activities）
 ///     com.kadaliao.islander.debug.power     当作刚接上电源，走一遍充电提示。object = 电量（如 "80"）时按它报，没有电池的 Mac 上也能看；
 ///                                           不给时读电源此刻的真实状态（接着电源才会弹出来）
+///     com.kadaliao.islander.debug.activities object = 文件路径：把岛上所有活动的现状写进去，一行一个
+///                                           （App、id、标题、副标题、状态、进度、是不是正弹出来、按钮、收起时两侧放的东西）
+///     com.kadaliao.islander.debug.source    object = "名字:on" / "名字:off"：开关一种自带的活动（downloads、audioDevices、nowPlaying、capture、calendar、charging）
+///     com.kadaliao.islander.debug.audio     object = 设备名：像刚连上这个耳机那样提示；"any"：之后新冒出来的输出设备不管什么接法都提示
+///     com.kadaliao.islander.debug.capture   object = "mic:App1,App2" / "camera" / "both:App" / "idle"：假装麦克风、摄像头在用；
+///                                           "real" 回到真实状态；"output"：把正在放声音的进程也算作在用麦克风
+///     com.kadaliao.islander.debug.calendar  object = "标题|几秒后开始|地点|会议链接"：不读日历，假装有这么一个日程；空的清掉
 ///     com.kadaliao.islander.debug.activity  object = "tap:活动id" / "dismiss:活动id" / "action:活动id:按钮id"：
 ///                                           像用户那样点卡片、关掉活动、点卡片上的按钮；
 ///                                           "mute:App 名" / "unmute:App 名"：像在设置里那样关掉 / 打开某个接进来的 App
@@ -87,6 +94,63 @@ enum DebugHooks {
         }
         observe("power") { value in
             PowerActivity.shared.replay(percent: Int(value))
+        }
+        observe("activities") { path in
+            let banner = ActivityCenter.shared.banner?.key
+            let lines = ActivityCenter.shared.activities.map { activity -> String in
+                let content = activity.content
+                let fields: [String] = [
+                    activity.client.id, activity.key.id, content.title, content.subtitle ?? "", content.status ?? "",
+                    content.indeterminate ? "indeterminate" : content.progress.map { String(format: "%.2f", $0) } ?? "",
+                    activity.key == banner ? "banner" : "",
+                    content.actions.map(\.title).joined(separator: ","),
+                    "\(content.leadingElement)/\(content.trailingElement)",
+                ]
+                return fields.joined(separator: "\t")
+            }
+            try? (lines.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+        }
+        observe("source") { value in
+            let parts = value.split(separator: ":").map(String.init)
+            guard parts.count == 2, let source = BuiltinSource(rawValue: parts[0]) else { return }
+            AppSettings.shared.set(source, on: parts[1] == "on")
+        }
+        observe("audio") { value in
+            if value == "any" {
+                AudioDeviceActivity.shared.announcesAnyDevice = true
+            } else {
+                AudioDeviceActivity.shared.announce(value)
+            }
+        }
+        observe("capture") { value in
+            let parts = value.split(separator: ":", maxSplits: 1).map(String.init)
+            let apps = parts.count > 1 ? parts[1].split(separator: ",").map(String.init) : []
+            switch parts.first {
+            case "output": CaptureActivity.shared.countOutput(true)
+            case "mic": CaptureActivity.shared.simulate(microphone: apps, camera: false)
+            case "camera": CaptureActivity.shared.simulate(microphone: [], camera: true)
+            case "both": CaptureActivity.shared.simulate(microphone: apps, camera: true)
+            case "idle": CaptureActivity.shared.simulate(microphone: [], camera: false)
+            default: CaptureActivity.shared.simulate(microphone: nil, camera: false)
+            }
+        }
+        observe("calendar-map") { value in
+            // "文件路径|标题|地点|备注|链接"
+            let parts = value.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 5 else { return }
+            let line = CalendarActivity.debugDescribe(
+                title: parts[1], location: parts[2].isEmpty ? nil : parts[2],
+                notes: parts[3].isEmpty ? nil : parts[3], url: URL(string: parts[4])
+            )
+            try? (line + "\n").write(toFile: parts[0], atomically: true, encoding: .utf8)
+        }
+        observe("calendar") { value in
+            let parts = value.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            CalendarActivity.shared.inject(
+                title: parts.first ?? "", startsIn: parts.count > 1 ? Double(parts[1]) ?? 60 : 60,
+                location: parts.count > 2 && !parts[2].isEmpty ? parts[2] : nil,
+                join: parts.count > 3 ? URL(string: parts[3]) : nil
+            )
         }
         observe("activity") { value in
             let parts = value.split(separator: ":", maxSplits: 2).map(String.init)

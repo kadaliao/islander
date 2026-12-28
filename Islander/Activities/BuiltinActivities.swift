@@ -14,8 +14,7 @@ final class PowerActivity {
 
     /// 按设置开关
     func apply() {
-        let settings = AppSettings.shared
-        let enabled = settings.liveActivitiesEnabled && settings.chargingActivityEnabled
+        let enabled = AppSettings.shared.isActive(.charging)
         if enabled, source == nil {
             wasOnAC = Self.read()?.onAC
             guard let source = IOPSNotificationCreateRunLoopSource({ _ in

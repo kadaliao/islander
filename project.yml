@@ -33,6 +33,13 @@ targets:
         # 默认不进 Dock；启动时按设置（AppSettings.showInDock）切换
         LSUIElement: true
         NSHumanReadableCopyright: © 2026 Kada Liao
+        # 「日程开始前提醒」打开时系统问用户用的说明
+        NSCalendarsFullAccessUsageDescription: 岛民要读取日历，才能在日程开始前把它显示在灵动岛上。
+    # hardened runtime 下读日历要声明这一项，否则系统直接拒绝、不会问用户
+    entitlements:
+      path: Islander/App/Islander.entitlements
+      properties:
+        com.apple.security.personal-information.calendars: true
     settings:
       base:
         PRODUCT_NAME: Islander

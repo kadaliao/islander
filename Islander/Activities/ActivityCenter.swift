@@ -348,9 +348,6 @@ final class ActivityCenter {
 
     func perform(_ action: ActivityAction, on activity: LiveActivity) {
         emit(.action(id: activity.key.id, action: action.id), for: activity)
-        if activity.client.id == ActivityClient.builtin.id {
-            ActivityDemo.perform(action.id, on: activity.key.id)
-        }
         if let url = action.url {
             Self.open(url)
         }
@@ -364,7 +361,15 @@ final class ActivityCenter {
             return
         }
         var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return }
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
+            // 文件不在了（改了名、挪走了）：打开它原来待的文件夹
+            let parent = url.deletingLastPathComponent()
+            if FileManager.default.fileExists(atPath: parent.path, isDirectory: &isDirectory), isDirectory.boolValue,
+               !NSWorkspace.shared.isFilePackage(atPath: parent.path) {
+                NSWorkspace.shared.open(parent)
+            }
+            return
+        }
         if isDirectory.boolValue, !NSWorkspace.shared.isFilePackage(atPath: url.path) {
             NSWorkspace.shared.open(url)
         } else {
@@ -372,8 +377,9 @@ final class ActivityCenter {
         }
     }
 
-    /// 事件发给放这个活动的连接，以及订阅了这个 App 名下事件的连接
+    /// 事件发给放这个活动的连接，以及订阅了这个 App 名下事件的连接；岛民自带的活动交给它们自己
     private func emit(_ event: ActivityEvent, for activity: LiveActivity) {
+        if activity.client.id == ActivityClient.builtin.id { BuiltinActivities.handle(event) }
         var targets = subscribers[activity.client.id] ?? []
         if let connection = activity.connection { targets.insert(connection) }
         for target in targets { sendEvent?(event, target) }

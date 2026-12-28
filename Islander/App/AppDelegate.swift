@@ -15,7 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ScreenManager.shared.start()
         HiddenItemsStore.shared.start()
         APIRouter.apply()
-        PowerActivity.shared.apply()
+        BuiltinActivities.apply()
         SettingsController.shared.showIfNeeded()
         Updater.shared.start()
         #if DEBUG

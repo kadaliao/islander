@@ -52,7 +52,25 @@ The interface is in Simplified Chinese.
 
 ## Live activities
 
-Other apps, scripts and the command line can put things on the island.
+Islander comes with a few of its own:
+
+- **Downloads.** Files that Safari, Chrome and other browsers download to your
+  Downloads folder. When one finishes the island says so, and a click shows
+  the file in Finder.
+- **Headphones and speakers.** The name of a Bluetooth headset or speaker when
+  it connects.
+- **Now playing.** The song Music or Spotify is playing, with pause and next.
+- **Power.** The battery level when you plug in.
+- **Microphone and camera in use** (off by default). Which app is using the
+  microphone, and for how long.
+- **Upcoming events** (off by default, needs access to your calendar). A
+  countdown from 10 minutes before an event starts, and a Join button when the
+  event has a meeting link.
+
+All of them wait for the system to report a change. None of them polls. Each
+has its own switch in Settings › 实时活动.
+
+Other apps, scripts and the command line can put things on the island too.
 Islander's own executable is the command line when you give it a command:
 
 ```sh

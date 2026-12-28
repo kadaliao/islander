@@ -8,6 +8,7 @@ struct ActivitiesPane: View {
     @State private var copied = false
 
     private static let docs = URL(string: "https://github.com/kadaliao/islander/blob/main/docs/API.zh-CN.md")!
+    private static let calendarPrivacy = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")!
 
     var body: some View {
         Form {
@@ -21,7 +22,22 @@ struct ActivitiesPane: View {
             }
 
             Section("岛民自带") {
-                Toggle("接上电源时提示电量", isOn: $settings.chargingActivityEnabled)
+                ForEach(BuiltinSource.allCases) { source in
+                    Toggle(isOn: Binding(get: { settings.isOn(source) }, set: { settings.set(source, on: $0) })) {
+                        Text(source.title)
+                        if let detail = source.detail {
+                            Text(detail)
+                        }
+                    }
+                    if source == .calendar, settings.isOn(.calendar), settings.calendarAccessDenied {
+                        LabeledContent {
+                            Button("打开系统设置") { NSWorkspace.shared.open(Self.calendarPrivacy) }
+                        } label: {
+                            Text("岛民还不能读取日历")
+                            Text("在「系统设置 › 隐私与安全性 › 日历」里把岛民设成「完全访问」")
+                        }
+                    }
+                }
             }
             .disabled(!settings.liveActivitiesEnabled)
 
@@ -99,6 +115,10 @@ struct ActivitiesPane: View {
             .disabled(!settings.liveActivitiesEnabled)
         }
         .formStyle(.grouped)
+        // 用户从系统设置里改完日历的授权回来：不用他再拨一次开关
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            CalendarActivity.shared.recheck()
+        }
     }
 
     private func copyCommandLinePath() {
