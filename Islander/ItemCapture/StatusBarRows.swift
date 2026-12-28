@@ -39,7 +39,30 @@ struct StatusBarRows: Sendable {
             return Window(id: number.uint32Value, frame: frame, ownerPID: pid, isOnScreen: onScreen,
                           name: info[kCGWindowName as String] as? String)
         }
-        return StatusBarRows(windows: windows, screens: screens)
+        return StatusBarRows(windows: droppingStaleCopies(windows), screens: screens)
+    }
+
+    /// 两块屏幕的菜单栏高度不一样时（带刘海的 33，外接屏 30），同一行里偶尔会留下一整套按另一个高度建的旧窗口：
+    /// 系统不画它们，位置也和真的错开，混在一起就数不清图标、对不上位置（实测 macOS 26.7，一屏带刘海一屏不带）。
+    /// 某个高度的窗口左右和画着的窗口完全重合、高度却不同，就是旧的；这个高度在这一行一个都没画，就整套不要
+    private static func droppingStaleCopies(_ windows: [Window]) -> [Window] {
+        struct Kind: Hashable { let top, height: CGFloat }
+        struct Slot: Hashable { let top, x, width: CGFloat }
+        func kind(_ window: Window) -> Kind { Kind(top: window.frame.minY, height: window.frame.height) }
+        func slot(_ window: Window) -> Slot { Slot(top: window.frame.minY, x: window.frame.minX, width: window.frame.width) }
+        var drawnHeight: [Slot: CGFloat] = [:]
+        for window in windows where window.isOnScreen { drawnHeight[slot(window)] = window.frame.height }
+        func isCopy(_ window: Window) -> Bool {
+            !window.isOnScreen && drawnHeight[slot(window)].map { $0 != window.frame.height } ?? false
+        }
+        let stale = Set(windows.filter(isCopy).map(kind)).subtracting(windows.filter(\.isOnScreen).map(kind))
+        return windows.filter { !isCopy($0) && !stale.contains(kind($0)) }
+    }
+
+    /// 系统这会儿在不在画这个窗口。藏在屏幕外的图标，过一会儿就不画了
+    static func isOnScreen(_ id: CGWindowID) -> Bool {
+        let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]]
+        return list?.first?[kCGWindowIsOnscreen as String] as? Bool ?? false
     }
 
     /// 每块屏幕的位置（CG 全局坐标）。CG 接口在后台线程也能用

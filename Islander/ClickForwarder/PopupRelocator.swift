@@ -98,20 +98,26 @@ enum PopupRelocator {
             /// 气泡尖角的水平位置（知道的话）
             var tip: CGFloat? = nil
         }
-        func isTarget(_ frame: CGRect, of pid: pid_t, exactly: Bool) -> Bool {
+        func isTarget(_ frame: CGRect, of pid: pid_t) -> Bool {
             anchored.contains { placement in
                 let target = placement.frame
-                guard placement.pid == pid else { return false }
-                // 气泡弹出时带放大动画：窗口服务器里还在长大，辅助功能报告的已经是最终大小
-                guard exactly else { return frame.insetBy(dx: -2, dy: -2).contains(target) }
-                return abs(target.minX - frame.minX) < 2 && abs(target.minY - frame.minY) < 2
+                return placement.pid == pid
+                    && abs(target.minX - frame.minX) < 2 && abs(target.minY - frame.minY) < 2
                     && abs(target.width - frame.width) < 2 && abs(target.height - frame.height) < 2
+            }
+        }
+        /// 气泡弹出时一边放大一边移动（图标在屏幕外时从那边飞进来），还带回弹：窗口服务器里还在动，
+        /// 辅助功能报告的已经是最终位置。只看它是这个 App 新弹出来的、贴着菜单栏、没比最终大小大出多少
+        func isPopover(_ frame: CGRect, of pid: pid_t) -> Bool {
+            anchored.contains { placement in
+                placement.pid == pid && abs(placement.frame.minY - frame.minY) < 12
+                    && placement.frame.width < frame.width + 24 && placement.frame.height < frame.height + 24
             }
         }
         func popovers(under parent: AXUIElement, of pid: pid_t) -> [Popup] {
             AX.elements(parent, kAXChildrenAttribute).compactMap { child in
                 guard AX.string(child, kAXRoleAttribute) == kAXPopoverRole,
-                      let frame = AX.frame(child), isTarget(frame, of: pid, exactly: false)
+                      let frame = AX.frame(child), isPopover(frame, of: pid)
                 else { return nil }
                 return Popup(element: child, frame: frame)
             }
@@ -124,7 +130,7 @@ enum PopupRelocator {
             AXUIElementSetMessagingTimeout(app, 0.5)
             for window in AX.elements(app, kAXWindowsAttribute) {
                 guard let frame = AX.frame(window) else { continue }
-                if isTarget(frame, of: pid, exactly: true) {
+                if isTarget(frame, of: pid) {
                     // 普通窗口（App 的主窗口等）碰巧在那个位置：不是弹窗，不能动
                     if AX.string(window, kAXSubroleAttribute) != kAXStandardWindowSubrole {
                         popups.append(Popup(element: window, frame: frame))
@@ -136,22 +142,43 @@ enum PopupRelocator {
                 }
             }
         }
-        // 图标在屏幕上时，气泡直接挂在图标下面
+        // 气泡挂在图标下面，或者和图标并排挂在菜单栏下面（实测 macOS 26.7）
         popups += popovers(under: source.element, of: sourcePID)
+        if let extras = AX.element(AXUIElementCreateApplication(sourcePID), kAXExtrasMenuBarAttribute) {
+            popups += popovers(under: extras, of: sourcePID)
+        }
 
-        var moved = false
-        for popup in popups {
+        var goals: [(popup: Popup, origin: CGPoint)] = popups.map { popup in
             let frame = popup.frame
             // 贴着图标的保持和图标的相对位置；被贴到屏幕边上的，居中（气泡是尖角）放在被点的图标下面。
             // 水平方向不出岛所在的屏幕
             let x = hugsItem(frame) ? frame.minX + delta.dx : destination.midX - (popup.tip.map { $0 - frame.minX } ?? frame.width / 2)
             let maxX = max(destination.screen.maxX - frame.width, destination.screen.minX)
-            var origin = CGPoint(x: min(max(x, destination.screen.minX), maxX), y: frame.minY + delta.dy)
-            guard let value = AXValueCreate(.cgPoint, &origin),
-                  AXUIElementSetAttributeValue(popup.element, kAXPositionAttribute as CFString, value) == .success,
-                  let after = AX.frame(popup.element), abs(after.minX - origin.x) < 2, abs(after.minY - origin.y) < 2
-            else { continue }
-            moved = true
+            return (popup, CGPoint(x: min(max(x, destination.screen.minX), maxX), y: frame.minY + delta.dy))
+        }
+        // 改位置回成功不算数：有的窗口根本不动，有的弹出动画还没放完、又把它拉回去。
+        // 看窗口服务器里真的到了才算，没到就再改，连着几次一点没动的放弃
+        var moved = false
+        var stuck = 0
+        for _ in 0..<15 where !goals.isEmpty && stuck < 3 {
+            for goal in goals {
+                var origin = goal.origin
+                guard let value = AXValueCreate(.cgPoint, &origin) else { continue }
+                AXUIElementSetAttributeValue(goal.popup.element, kAXPositionAttribute as CFString, value)
+            }
+            try? await Task.sleep(for: .milliseconds(40))
+            let now = InterfaceWatcher.placements(of: windows)
+            stuck = now == frames ? stuck + 1 : 0
+            frames = now
+            goals.removeAll { goal in
+                let target = CGRect(origin: goal.origin, size: goal.popup.frame.size)
+                let arrived = now.values.contains {
+                    abs($0.frame.midX - target.midX) < 2 && abs($0.frame.minY - target.minY) < 2
+                        && abs($0.frame.width - target.width) < 2
+                }
+                if arrived { moved = true }
+                return arrived
+            }
         }
         return moved
     }

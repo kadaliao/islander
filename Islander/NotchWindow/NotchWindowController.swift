@@ -277,9 +277,14 @@ final class NotchWindowController {
         updateHover(at: point)
     }
 
+    /// 岛民要点岛背后的菜单栏图标：指针在岛上也先不接点击，不然点到的是岛自己
+    var letsClicksThrough = false {
+        didSet { refreshInteractivity() }
+    }
+
     /// 只有展开且指针在岛上时才接收点击，其余时间点击穿透到下面的菜单栏
     private func refreshInteractivity() {
-        let interactive = model.isExpanded && pointerInside
+        let interactive = model.isExpanded && pointerInside && !letsClicksThrough
         if panel.ignoresMouseEvents == interactive {
             panel.ignoresMouseEvents = !interactive
         }

@@ -7,18 +7,21 @@ private let log = Logger(subsystem: "com.kadaliao.islander", category: "click")
 /// 点击岛上的图标：
 /// - 读得到菜单的（多数 App）：在被点图标的正下方弹出一份"镜像菜单"，选中后转给 App 执行。
 ///   不挪动任何图标，也不动光标，菜单紧贴着岛展开。
-/// - 读不到菜单的（弹自己小窗口的，如 Wi‑Fi、专注模式）：点一下真实图标（藏在屏幕外的也照样能点，见 click），
-///   再把弹出来的窗口挪到岛上被点的图标下方（真实图标可能在屏幕外、在菜单栏另一头，多屏时还可能在另一块屏幕上）。
-///   挪不动的（或者只是把 App 主窗口带到前面的，如微信）留在原处。
+/// - 读不到菜单的（弹自己小窗口的，如 Wi‑Fi、专注模式）：藏着的图标先滑到展开的岛背后（见 slideBehindIsland），
+///   再点一下，弹窗自己就开在岛下面；然后图标马上藏回去，弹窗留在原地。
+///   能挪的弹窗再往下挪到岛的底边下面，岛保持展开；挪不动的（SwiftUI 的 MenuBarExtra 窗口）岛收起来，不挡着它。
 /// 右键：读得到菜单的照样弹镜像菜单（状态栏图标挂着菜单时左右键都弹它）。读不到的（QQ：菜单是收到右键才临时挂上的）
 /// 把右键直接交给 App（见 DirectClick），菜单在屏幕外弹出来，读出来关掉、在岛上弹一份一样的，选中哪项再打开一次替用户按下去；
-/// 弹的是窗口就和左键一样挪到岛下面。直接交不了的（拿不到通行码、交过去没反应），才先把图标露到菜单栏上再把右键送给它。
+/// 弹的是窗口就和左键一样挪到岛下面。交过去没反应的，是 App 自己就没做右键（实测微信、SwiftUI 的 MenuBarExtra，
+/// 在菜单栏上右键它们也什么都不出）：当成左键打开它，不把图标露出来再试，那样只会白闪一下。
 @MainActor
 final class ClickForwarder {
     static let shared = ClickForwarder()
 
     enum Button: Sendable {
         case left, right
+        /// 只用来探通行码（见 DirectClick.probe）
+        case middle
     }
 
     private var session: Task<Void, Never>?
@@ -71,14 +74,19 @@ final class ClickForwarder {
                     let result = await MenuMirror.perform(choice.element)
                     log.info("转给 \(item.id, privacy: .public) 执行：AXError \(result.rawValue)")
                 }
-            } else if button == .right, !revealedFirst, !Self.isSystemItem(item), let view = model.hostView,
-                      await openDirectly(item, isHidden: isHidden, alwaysHidden: needsFullReveal,
-                                         model: model, anchor: anchor, in: view) {
-                return
             } else {
+                var button = button
+                if button == .right, !revealedFirst, !Self.isSystemItem(item), let view = model.hostView {
+                    switch await openDirectly(item, isHidden: isHidden, alwaysHidden: needsFullReveal,
+                                              model: model, anchor: anchor, in: view) {
+                    case .handled: return
+                    case .ignored: button = .left
+                    // 没藏着的可以按位置右键真实的图标；藏着的送不到，也当成左键
+                    case .undeliverable: if isHidden { button = .left }
+                    }
+                }
                 log.info("\(item.id, privacy: .public) 读不到菜单，改为在菜单栏里打开")
-                await openInMenuBar(item, button: button, offscreen: isHidden && !revealedFirst,
-                                    alwaysHidden: needsFullReveal, model: model, anchor: anchor)
+                await openInMenuBar(item, button: button, alwaysHidden: needsFullReveal, model: model, anchor: anchor)
             }
         }
     }
@@ -102,29 +110,36 @@ final class ClickForwarder {
     // MARK: - 右键：直接交给 App
 
     /// 把右键直接交给 App（见 DirectClick），图标不用露出来。
-    /// 个别图标（QQ 刚启动时）藏着探不到通行码：在菜单栏上露一下、按位置真点一次（截下来不给 App），马上藏回去。
-    /// 点过这一次以后藏着也探得到，所以每次 App 启动后最多露这一次
-    /// - Returns: false 表示交不了（拿不到通行码，或者交过去没反应），由调用方退回到先把图标露出来再点
+    /// 有的图标藏着探不到通行码：让它到岛背后来探一次，马上藏回去（见 probeBehindIsland）。
+    /// 通行码在 App 退出前不变，所以每次 App 启动后最多来这一次
     private func openDirectly(_ item: MenuBarItem, isHidden: Bool, alwaysHidden: Bool, model: NotchViewModel,
-                              anchor: CGRect, in view: NSView) async -> Bool {
+                              anchor: CGRect, in view: NSView) async -> DirectOutcome {
+        let misses = ignoredRightClicks[item.id].flatMap { $0.pid == item.pid ? $0.count : nil } ?? 0
+        if misses >= 2 { return .ignored }
+        await MenuBarItemMover.shared.waitUntilIdle()
         let scanner = HiddenItemsStore.shared.scanner
         guard let frame = await scanner.frame(of: item.element),
               let window = Self.window(of: item, at: frame, in: StatusBarRows.current())
-        else { return false }
+        else { return .undeliverable }
         let remembered = DirectClick.known(item)
         var route = remembered
         if route == nil {
             route = await DirectClick.probe(item, window: window)
         }
         let bars = PopupRelocator.menuBars()
-        if route == nil, isHidden, !bars.contains(where: { $0.holds(frame) }) {
-            route = await primeByRevealing(item, alwaysHidden: alwaysHidden, bars: bars)
+        let offscreen = !bars.contains { $0.holds(frame) }
+        if route == nil, isHidden, offscreen {
+            log.info("\(item.id, privacy: .public) 藏着探不到通行码，到岛背后探一次")
+            route = await probeBehindIsland(item, alwaysHidden: alwaysHidden, model: model, anchor: anchor)
         }
-        guard var route else { return false }
+        guard var route else {
+            log.error("\(item.id, privacy: .public) 拿不到通行码，右键交不过去")
+            return .undeliverable
+        }
 
         let pids = Self.relatedProcesses(of: item)
         var reaction = await deliver(route, to: item, pids: pids)
-        if case .nothing = reaction, remembered != nil {
+        if case .nothing = reaction, remembered != nil, misses == 0 {
             // 记着的通行码可能过期了（App 重建了图标）：重新探一次再交
             DirectClick.forget(item)
             if let now = await scanner.frame(of: item.element),
@@ -137,9 +152,10 @@ final class ClickForwarder {
 
         switch reaction {
         case .nothing:
-            log.info("\(item.id, privacy: .public) 收到右键没有反应，改用老办法")
-            DirectClick.forget(item)
-            return false
+            // 也可能只是 App 正忙，连着两次没反应才记住，以后不再等
+            log.info("\(item.id, privacy: .public) 收到右键没有反应，当成左键")
+            ignoredRightClicks[item.id] = (item.pid, misses + 1)
+            return .ignored
         case .unreadableMenu:
             // 弹了菜单却读不到：开在屏幕外看不见、又一直接走键盘，按 Esc 关掉
             log.error("\(item.id, privacy: .public) 右键弹出的菜单读不到，关掉")
@@ -153,69 +169,82 @@ final class ClickForwarder {
                 await self.choose(choice, in: item, route: route)
             }
         case .windows(let opened):
-            await relocate(opened, of: item, itemFrame: frame, model: model, anchor: anchor, pids: pids)
-        }
-        return true
-    }
-
-    /// 露一下取通行码。露出来以后先按窗口探（多屏时每一行各有一个窗口，挨个探），探不到就按位置真点一次：
-    /// 按位置送的点到哪个图标算哪个，那个 App 会真的收到左键，所以等窗口停稳了再点。
-    /// 藏回去以后按窗口再探一次，用这次的（实测 QQ：露着时探到的那份，藏回去以后交过去没反应）
-    private func primeByRevealing(_ item: MenuBarItem, alwaysHidden: Bool,
-                                  bars: [PopupRelocator.MenuBar]) async -> DirectClick.Route? {
-        log.info("\(item.id, privacy: .public) 露一下取通行码")
-        let scanner = HiddenItemsStore.shared.scanner
-        let hider = MenuBarHider.shared
-        var route: DirectClick.Route?
-        hider.beginTemporaryReveal(includingAlwaysHidden: alwaysHidden)
-        if let shown = await waitUntilOnScreen(item, bars: bars) {
-            let rows = StatusBarRows.current()
-            let shownWindow = Self.window(of: item, at: shown, in: rows)
-            let others = shownWindow.map { window in
-                bars.compactMap { rows.counterpart(of: window, on: $0.screen) }
-                    .filter { $0.id != window.id && $0.isOnScreen }
-            } ?? []
-            for candidate in [shownWindow].compactMap({ $0 }) + others {
-                route = await DirectClick.probe(item, window: candidate)
-                if route != nil { break }
-                guard let settled = await Self.settledWindow(candidate.id) else {
-                    log.info("\(item.id, privacy: .public) 窗口 \(candidate.id) 没停稳，不按位置点")
-                    continue
+            if offscreen, !Self.isOnScreen(opened) {
+                // 窗口开在屏幕外，多半挪不动（SwiftUI 的 MenuBarExtra）：关掉，图标滑到岛背后再点一次
+                await DirectClick.rightClick(route, pid: item.pid)
+                await InterfaceWatcher.waitUntilClosed(pids: pids, opened: opened, timeout: .milliseconds(500))
+                await withItemOnScreen(item, alwaysHidden: alwaysHidden, from: frame, model: model, anchor: anchor) { itemFrame in
+                    let baseline = await InterfaceWatcher.windows(of: pids)
+                    await DirectClick.rightClick(route, pid: item.pid)
+                    let opened = await InterfaceWatcher.waitUntilOpened(pids: pids, baseline: baseline, timeout: .milliseconds(500))
+                    await self.relocate(opened, of: item, itemFrame: itemFrame, model: model, anchor: anchor, pids: pids)
                 }
-                route = await DirectClick.probe(item, window: settled, byPosition: true)
-                if route != nil { break }
+            } else {
+                await relocate(opened, of: item, itemFrame: frame, model: model, anchor: anchor, pids: pids)
             }
         }
-        hider.endTemporaryReveal()
-        // 等它回到屏幕外：还在菜单栏上的话，菜单会弹在看得见的地方
-        var hidden: CGRect?
-        for _ in 0..<40 {
-            guard let now = await scanner.frame(of: item.element) else { break }
-            if !bars.contains(where: { $0.holds(now) }) {
-                hidden = now
-                break
-            }
-            try? await Task.sleep(for: .milliseconds(25))
-        }
-        guard route != nil else { return nil }
-        if let hidden, let window = Self.window(of: item, at: hidden, in: StatusBarRows.current()),
-           let again = await DirectClick.probe(item, window: window) {
-            return again
-        }
-        return route
+        ignoredRightClicks[item.id] = nil
+        return .handled
     }
 
-    /// 等窗口停稳（隔 40 毫秒连读两次位置一样）、在屏幕上，最多等 0.6 秒
-    private static func settledWindow(_ id: CGWindowID) async -> StatusBarRows.Window? {
-        var last: CGRect?
-        for _ in 0..<15 {
-            try? await Task.sleep(for: .milliseconds(40))
-            guard let now = StatusBarRows.current().windows.first(where: { $0.id == id }) else { return nil }
-            if now.isOnScreen, now.frame == last { return now }
-            last = now.frame
+    /// 图标到了岛背后再探通行码
+    private func probeBehindIsland(_ item: MenuBarItem, alwaysHidden: Bool, model: NotchViewModel,
+                                   anchor: CGRect) async -> DirectClick.Route? {
+        let bars = PopupRelocator.menuBars()
+        let destination = PopupRelocator.Destination(under: anchor, of: model)
+        let (_, activated) = await activateMenuBar(at: destination, in: bars)
+        let measured = activated ? await settledFrame(of: item) : await HiddenItemsStore.shared.scanner.frame(of: item.element)
+        guard let frame = measured else { return nil }
+        func probe(at shown: CGRect, attempts: Int) async -> DirectClick.Route? {
+            // 刚停下时偶尔还探不到，隔一会儿再试
+            for _ in 0..<attempts where bars.contains(where: { $0.holds(shown) }) {
+                // 临时切过来的活动行，一秒左右就自己切回去，切回去就点不到了
+                if await activateMenuBar(at: destination, in: bars).activated {
+                    try? await Task.sleep(for: .milliseconds(350))
+                }
+                if let window = Self.window(of: item, at: shown, in: StatusBarRows.current()),
+                   let route = await DirectClick.probe(item, window: window, byPosition: true) { return route }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            return nil
         }
-        return nil
+
+        // 这期间岛不能收，不然就露馅了
+        model.menuDidOpen(item.id)
+        defer { model.menuDidClose(choseItem: false) }
+        // 有刘海时滑过来的图标停在刘海后面或者左边，系统不画那里的图标，点不到
+        if !model.geometry.isPhysical {
+            var route: DirectClick.Route?
+            if let slid = await slideBehindIsland(item, alwaysHidden: alwaysHidden, from: frame, model: model, anchor: anchor) {
+                // 停在前台 App 的菜单上就点不到，不多试
+                route = await probe(at: slid, attempts: 1)
+            }
+            MenuBarHider.shared.endTemporaryReveal()
+            if let route { return route }
+            // 等它藏回去：还在屏幕上时后面的步骤会以为它本来就露着，弹窗就开到屏幕外去了
+            for _ in 0..<25 {
+                guard let now = await HiddenItemsStore.shared.scanner.frame(of: item.element),
+                      bars.contains(where: { $0.holds(now) }) else { break }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        let notchEdge = model.geometry.isPhysical ? model.geometry.notchRect.maxX : nil
+        return await MenuBarItemMover.shared.borrow(item.id, coveredTo: Self.rightEdge(of: model), notchEdge: notchEdge) { window in
+            await probe(at: window.frame, attempts: 3)
+        }
     }
+
+    private enum DirectOutcome {
+        /// App 有反应，已经处理完了
+        case handled
+        /// 交过去了，App 没有反应
+        case ignored
+        /// 没能交过去
+        case undeliverable
+    }
+
+    /// 收到右键没有反应的图标：哪个进程、连着几次
+    private var ignoredRightClicks: [String: (pid: pid_t, count: Int)] = [:]
 
     private enum Reaction {
         case nothing
@@ -226,7 +255,7 @@ final class ClickForwarder {
     }
 
     /// 交一次右键，看 App 有什么反应。
-    /// 菜单：辅助功能里图标下面挂出一个菜单。弹的是窗口：这个 App 多出新窗口。
+    /// 菜单：辅助功能里图标下面（或者旁边）挂出一个菜单。弹的是窗口：这个 App 多出新窗口。
     /// 菜单本身也是个窗口（弹出菜单层级），可能比辅助功能里的菜单先出来，那种接着等
     private func deliver(_ route: DirectClick.Route, to item: MenuBarItem, pids: Set<pid_t>) async -> Reaction {
         let baseline = await InterfaceWatcher.windows(of: pids)
@@ -234,7 +263,7 @@ final class ClickForwarder {
         await DirectClick.rightClick(route, pid: item.pid)
         var opened: Set<CGWindowID> = []
         for _ in 0..<40 {
-            if let entries = await MenuMirror.read(item) { return .menu(entries) }
+            if let entries = await MenuMirror.read(item, justOpened: true) { return .menu(entries) }
             opened = await InterfaceWatcher.windows(of: pids).subtracting(baseline)
             if !opened.isEmpty, !Self.containsMenuWindow(opened) { return .windows(opened) }
             try? await Task.sleep(for: .milliseconds(25))
@@ -245,9 +274,16 @@ final class ClickForwarder {
 
     /// 镜像菜单里选中了一项：再把真实菜单打开一次（屏幕外），按标题找到那一项按下去
     private func choose(_ choice: MirrorChoice, in item: MenuBarItem, route: DirectClick.Route) async {
+        // 有的 App（实测 magpie）菜单关掉以后还挂在图标上：不用再打开，直接按。
+        // 这时再发一次右键，菜单会在按完以后才弹出来，留在屏幕外
+        if let entries = await MenuMirror.read(item, justOpened: true), let target = MenuMirror.find(choice.path, in: entries) {
+            let result = await MenuMirror.perform(target.element)
+            log.info("转给 \(item.id, privacy: .public) 执行「\(choice.path.joined(separator: " › "), privacy: .public)」（菜单还挂着）：AXError \(result.rawValue)")
+            return
+        }
         await DirectClick.rightClick(route, pid: item.pid)
         for _ in 0..<40 {
-            if let entries = await MenuMirror.read(item) {
+            if let entries = await MenuMirror.read(item, justOpened: true) {
                 guard let target = MenuMirror.find(choice.path, in: entries) else {
                     log.error("\(item.id, privacy: .public) 重新打开的菜单里找不到「\(choice.path.joined(separator: " › "), privacy: .public)」")
                     await closeMenu(of: item)
@@ -262,15 +298,38 @@ final class ClickForwarder {
         log.error("\(item.id, privacy: .public) 重新打开菜单没成功")
     }
 
-    /// 关掉屏幕外开着的真实菜单，等它真的关了（开着的菜单会一直接走键盘）
+    /// 关掉屏幕外开着的真实菜单，等它真的关了（开着的菜单会一直接走键盘）。
+    /// 看菜单的窗口在不在，不看辅助功能里还读不读得到：有的 App（实测 magpie）菜单关掉以后还挂在图标上，一直读得到
     private func closeMenu(of item: MenuBarItem) async {
+        // 菜单先挂到图标上、窗口后出来：没等到窗口就去关，关不着，它随后才弹出来
+        for _ in 0..<12 where !Self.hasOpenMenu(item.pid) {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        // 没等到窗口也关一次：没开着的菜单，关它没有影响
         for attempt in 0..<3 {
-            guard await MenuMirror.cancel(item) else { return }
+            guard attempt == 0 || Self.hasOpenMenu(item.pid), await MenuMirror.cancel(item) else { return }
             for _ in 0..<20 {
                 try? await Task.sleep(for: .milliseconds(25))
-                if await MenuMirror.read(item) == nil { return }
+                if !Self.hasOpenMenu(item.pid) { return }
             }
             log.error("\(item.id, privacy: .public) 菜单没关上（第 \(attempt + 1) 次）")
+        }
+    }
+
+    /// 这个 App 有菜单开着
+    private static func hasOpenMenu(_ pid: pid_t) -> Bool {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return false }
+        let menuLayer = Int(CGWindowLevelForKey(.popUpMenuWindow))
+        return list.contains {
+            ($0[kCGWindowOwnerPID as String] as? pid_t) == pid && ($0[kCGWindowLayer as String] as? Int) == menuLayer
+        }
+    }
+
+    /// 这些窗口里至少有一个看得见（在某块屏幕上，不是 1×1 的占位窗口）
+    private static func isOnScreen(_ windows: Set<CGWindowID>) -> Bool {
+        let screens = StatusBarRows.activeScreens()
+        return InterfaceWatcher.placements(of: windows).values.contains { placement in
+            placement.frame.width > 8 && screens.contains { $0.intersects(placement.frame) }
         }
     }
 
@@ -300,68 +359,58 @@ final class ClickForwarder {
             moved = await PopupRelocator.relocate(opened, of: item.element, pid: item.pid, anchoredTo: itemFrame,
                                                   in: bar, to: destination)
         }
+        // 滑到岛背后的图标可以藏回去了，弹窗留在原地
+        if isSlidBehindIsland { MenuBarHider.shared.endTemporaryReveal() }
         log.info("\(item.id, privacy: .public) 右键弹出的窗口\(moved ? "已挪到岛下面" : "挪不动，留在原处", privacy: .public)")
         watchedItemID = item.id
         defer { watchedItemID = nil }
-        if moved { model.menuDidOpen(item.id) } else { ScreenManager.shared.collapseAll() }
+        if moved {
+            model.menuDidOpen(item.id)
+        } else {
+            model.menuDidClose(choseItem: false)
+            ScreenManager.shared.collapseAll()
+        }
         await InterfaceWatcher.waitUntilClosed(pids: pids, opened: opened)
         if moved { model.menuDidClose(choseItem: false) }
     }
 
     // MARK: - 退路：点一下真实图标，弹出的窗口挪到岛下面
 
-    /// 隐藏的图标不用先露出来：在屏幕外照样能点，弹窗出现在屏幕外或者被 App 自己贴到屏幕边上，
-    /// 挪过来就行——菜单栏不会跟着变，弹窗也不会先在别处闪一下。
-    /// 只有屏幕外打不开弹窗的（实测很少），才退回到"先把图标露出来再点"。
-    /// 右键例外：先试着直接交给 App（openDirectly）；交不了的，右键弹的多半是菜单（QQ），菜单挪不动，
-    /// 在屏幕外弹出来就看不见了，所以先露出来再点。
-    /// - Parameter offscreen: 图标在隐藏区、现在被挤在屏幕外
-    private func openInMenuBar(_ item: MenuBarItem, button: Button, offscreen: Bool, alwaysHidden: Bool,
+    /// 藏着的图标先滑到展开的岛背后再点，弹窗自己就开在岛下面。
+    /// 不能在屏幕外点开再挪：有的弹窗挪不动（SwiftUI 的 MenuBarExtra 窗口，改位置回成功却不动），
+    /// 会留在屏幕外看不见；挪得动的气泡也要从屏幕外飞进来，半秒才停稳。
+    private func openInMenuBar(_ item: MenuBarItem, button: Button, alwaysHidden: Bool,
                                model: NotchViewModel, anchor: CGRect) async {
+        await MenuBarItemMover.shared.waitUntilIdle()
         let scanner = HiddenItemsStore.shared.scanner
-        let hider = MenuBarHider.shared
         let destination = PopupRelocator.Destination(under: anchor, of: model)
         let bars = PopupRelocator.menuBars()
-        let home = bars.first { $0.screen == destination?.screen }
-
-        // 多屏时点开的位置跟着活动的那一行菜单栏走：活动行不在岛所在的屏幕上，就先切过来
-        // （跨屏挪过来的系统面板不显示，只能让它一开始就弹在这块屏幕上）
-        var activeBar = home
-        if bars.count > 1, let home {
-            var activated = false
-            for _ in 0..<25 {
-                guard let bar = await self.activeBar(in: bars) else { break }
-                activeBar = bar
-                if bar.screen == home.screen { break }
-                if !activated {
-                    activated = true
-                    guard await activateMenuBar(of: home) else { break }
-                    log.info("活动菜单栏在另一块屏幕上，先切到岛所在的屏幕")
-                }
-                try? await Task.sleep(for: .milliseconds(30))
-            }
-        }
-        guard var itemFrame = await scanner.frame(of: item.element) else {
+        let (activeBar, activated) = await activateMenuBar(at: destination, in: bars)
+        // 刚切过活动行时图标还在挪，读早了会把滑得到屏幕上的当成滑不到
+        let measured = activated ? await settledFrame(of: item) : await scanner.frame(of: item.element)
+        guard let itemFrame = measured else {
             log.error("\(item.id, privacy: .public) 读不到位置，放弃")
             ScreenManager.shared.collapseAll()
             return
         }
         let pids = Self.relatedProcesses(of: item)
 
-        var revealed = false
-        defer { if revealed { hider.endTemporaryReveal() } }
-        // 右键：弹出来的就在真实图标旁边，不往岛下面挪
-        var staysByItem = false
-        if button == .right, offscreen, !Self.isSystemItem(item), !bars.contains(where: { $0.holds(itemFrame) }) {
-            log.info("\(item.id, privacy: .public) 右键：先露出来再点")
-            revealed = true
-            staysByItem = true
-            // 岛先收起：用不上了，也免得盖住露出来的图标（在刘海下面时），把右键接走
-            ScreenManager.shared.collapseAll()
-            hider.beginTemporaryReveal(includingAlwaysHidden: alwaysHidden)
-            itemFrame = await waitUntilOnScreen(item, bars: bars) ?? itemFrame
+        // 藏着的先让它到屏幕上来
+        let follow = { (frame: CGRect) in
+            await self.clickAndFollow(item, button, at: frame, pids: pids, model: model,
+                                      activeBar: activeBar, destination: destination)
         }
+        if !MenuBarHider.hidesByOverflow, !Self.isSystemItem(item), !bars.contains(where: { $0.holds(itemFrame) }) {
+            await withItemOnScreen(item, alwaysHidden: alwaysHidden, from: itemFrame, model: model, anchor: anchor, follow)
+        } else {
+            await follow(itemFrame)
+        }
+    }
 
+    /// 点一下图标，弹出来的窗口挪到岛下面，等它关掉
+    private func clickAndFollow(_ item: MenuBarItem, _ button: Button, at itemFrame: CGRect, pids: Set<pid_t>,
+                                model: NotchViewModel, activeBar: PopupRelocator.MenuBar?,
+                                destination: PopupRelocator.Destination?) async {
         let baseline = await InterfaceWatcher.windows(of: pids)
         await click(item, button, at: itemFrame)
         watchedItemID = item.id
@@ -370,34 +419,27 @@ final class ClickForwarder {
         // 弹窗一般 0.1～0.3 秒就出来。半秒还没有：多半只是切换状态 / 唤起主窗口
         var opened = await InterfaceWatcher.waitUntilOpened(pids: pids, baseline: baseline, timeout: .milliseconds(500))
         var moved = false
-        if !opened.isEmpty, !staysByItem, let destination, let activeBar {
+        if !opened.isEmpty, let destination, let activeBar {
             moved = await PopupRelocator.relocate(opened, of: item.element, pid: item.pid, anchoredTo: itemFrame, in: activeBar, to: destination)
         }
 
-        // 图标在屏幕外，弹出来的东西挪不动、也不在屏幕上：把图标露出来
-        let itemOnScreen = bars.contains { $0.holds(itemFrame) }
-        if !moved, !itemOnScreen, !opened.isEmpty, !revealed {
-            let visible = InterfaceWatcher.placements(of: opened).values.filter { placement in
-                placement.frame.width > 8 && bars.contains { $0.screen.intersects(placement.frame) }
-            }
-            if visible.isEmpty {
-                log.info("\(item.id, privacy: .public) 在屏幕外打不开，先露出来")
-                revealed = true
-                hider.beginTemporaryReveal(includingAlwaysHidden: alwaysHidden)
-                itemFrame = await waitUntilOnScreen(item, bars: bars) ?? itemFrame
-                // 屏幕外那次没真正打开（只留下 1×1 的空窗口）才再点一次；已经开着的再点就关掉了
-                if InterfaceWatcher.placements(of: opened).values.allSatisfy({ $0.frame.width <= 8 }) {
-                    let baseline = await InterfaceWatcher.windows(of: pids)
-                    await click(item, button, at: itemFrame)
-                    opened = await InterfaceWatcher.waitUntilOpened(pids: pids, baseline: baseline, timeout: .milliseconds(500))
-                    if !opened.isEmpty, let destination, let activeBar {
-                        moved = await PopupRelocator.relocate(opened, of: item.element, pid: item.pid, anchoredTo: itemFrame, in: activeBar, to: destination)
-                    }
-                }
+        // 弹窗已经开好了（或者根本不弹窗），滑到岛背后的图标藏回去：弹窗留在原地，不跟着走
+        if isSlidBehindIsland { MenuBarHider.shared.endTemporaryReveal() }
+        if !MenuBarHider.hidesByOverflow, !moved, !opened.isEmpty {
+            // 有的 App 先放一个 1×1 的占位窗口，真正的弹窗晚一点才出来
+            for _ in 0..<10 where !Self.isOnScreen(opened) {
+                try? await Task.sleep(for: .milliseconds(40))
+                opened.formUnion(await InterfaceWatcher.windows(of: pids).subtracting(baseline))
             }
         }
+        if !MenuBarHider.hidesByOverflow, !moved, !opened.isEmpty, !Self.isOnScreen(opened) {
+            // 还是开在了看不见的地方（图标没能到屏幕上来）：再点一下关掉，不留一个看不见的弹窗在那里
+            log.error("\(item.id, privacy: .public) 的弹窗开在屏幕外，关掉")
+            await click(item, button, at: itemFrame)
+            opened = []
+        }
         if !opened.isEmpty {
-            let outcome = moved ? "已挪到岛下面" : staysByItem ? "留在露出来的图标旁边" : "挪不动，留在原处"
+            let outcome = moved ? "已挪到岛下面" : "挪不动，留在原处"
             log.info("\(item.id, privacy: .public) 的弹窗\(outcome, privacy: .public)")
         }
 
@@ -405,6 +447,7 @@ final class ClickForwarder {
             // 和镜像菜单一样：岛保持展开、图标保持高亮，直到弹窗关闭
             model.menuDidOpen(item.id)
         } else {
+            if model.openMenuItemID == item.id { model.menuDidClose(choseItem: false) }
             ScreenManager.shared.collapseAll()
         }
         if opened.isEmpty {
@@ -416,16 +459,89 @@ final class ClickForwarder {
         if moved { model.menuDidClose(choseItem: false) }
     }
 
-    /// 临时露出以后，等图标排到菜单栏上，返回它的新位置（等不到返回 nil）
-    private func waitUntilOnScreen(_ item: MenuBarItem, bars: [PopupRelocator.MenuBar]) async -> CGRect? {
-        let scanner = HiddenItemsStore.shared.scanner
-        for _ in 0..<50 {
-            if let frame = await scanner.frame(of: item.element), bars.contains(where: { $0.holds(frame) }) {
-                return frame
-            }
-            try? await Task.sleep(for: .milliseconds(30))
+    /// 图标正滑在岛背后（见 slideBehindIsland），弹窗开好以后要藏回去
+    private var isSlidBehindIsland = false
+
+    /// 让藏着的图标到屏幕上来，做完 `body` 再回去。先试着整排滑到岛背后；
+    /// 屏幕窄、图标多，滑到底它还在屏幕外时，只把它一个借到常显的图标中间（那里也在岛背后）
+    /// - Parameter body: 参数是图标现在的位置
+    private func withItemOnScreen(_ item: MenuBarItem, alwaysHidden: Bool, from frame: CGRect, model: NotchViewModel,
+                                  anchor: CGRect, _ body: (CGRect) async -> Void) async {
+        // 这期间岛不能收，不然就露馅了
+        model.menuDidOpen(item.id)
+        if let slid = await slideBehindIsland(item, alwaysHidden: alwaysHidden, from: frame, model: model, anchor: anchor) {
+            isSlidBehindIsland = true
+            await body(slid)
+            isSlidBehindIsland = false
+            MenuBarHider.shared.endTemporaryReveal()
+            return
         }
+        MenuBarHider.shared.endTemporaryReveal()
+        let borrowed: Bool? = await MenuBarItemMover.shared.borrow(item.id, coveredTo: Self.rightEdge(of: model)) { window in
+            await body(window.frame)
+            return true
+        }
+        // 也借不出来：在屏幕外点，弹窗开在看不见的地方时会关掉
+        if borrowed == nil { await body(frame) }
+    }
+
+    /// 展开的岛盖到哪（CG x）
+    private static func rightEdge(of model: NotchViewModel) -> CGFloat {
+        model.geometry.notchRect.midX + model.layout.expanded.width / 2
+    }
+
+    /// 把藏着的图标滑到展开的岛背后，尽量停在岛上被点的那个图标正后面，等它停稳。
+    /// 藏着的图标停在哪由分隔符伸多长决定，缩短分隔符它们就整排滑回来；岛在菜单栏上面一层，正好盖住。
+    /// 用完调用 MenuBarHider.endTemporaryReveal
+    /// - Returns: 图标停下来的位置；滑不到屏幕上时为 nil
+    private func slideBehindIsland(_ item: MenuBarItem, alwaysHidden: Bool, from frame: CGRect,
+                                   model: NotchViewModel, anchor: CGRect) async -> CGRect? {
+        let hider = MenuBarHider.shared
+        let target = PopupRelocator.Destination(under: anchor, of: model)?.midX ?? model.geometry.notchRect.midX
+        // 分隔符缩到最短时停在这里；比岛上的图标靠右，就少缩一点
+        let nearest = frame.midX + hider.revealShift(at: frame.midX, includingAlwaysHidden: alwaysHidden)
+        let screen = model.geometry.cgScreenFrame
+        guard nearest - frame.width / 2 >= screen.minX else {
+            log.info("\(item.id, privacy: .public) 滑到底也在屏幕外（x=\(Int(nearest))），不滑")
+            return nil
+        }
+        let stretch = max(nearest - target, 0)
+        hider.beginTemporaryReveal(includingAlwaysHidden: alwaysHidden, stretch: stretch)
+        let start = ContinuousClock.now
+        var last: CGRect?
+        while ContinuousClock.now - start < .milliseconds(800) {
+            try? await Task.sleep(for: .milliseconds(15))
+            guard let now = await HiddenItemsStore.shared.scanner.frame(of: item.element) else { return nil }
+            // 停稳：到了算好的位置，或者连着两次一样（中间有图标宽度变了，会差一点）
+            if now.minX >= screen.minX, now.maxX <= screen.maxX, now == last || abs(now.midX - nearest + stretch) < 2 {
+                log.info("\(item.id, privacy: .public) 滑到岛背后 x=\(Int(now.midX))（岛上 \(Int(target))），\((ContinuousClock.now - start).description, privacy: .public)")
+                return now
+            }
+            last = now
+        }
+        log.error("\(item.id, privacy: .public) 没能滑到岛背后，现在在 x=\(Int(last?.midX ?? 0))")
         return nil
+    }
+
+    /// 切换活动行以后，等图标的位置变成真的（最多约 0.8 秒）。
+    /// 头 0.3 秒辅助功能报的是临时停放的位置：藏着的图标全都紧贴在屏幕左边外面，连读几次都不变，看着像停稳了。
+    /// 窗口服务器的位置是真的，两边对上才算；没有图标窗口可对时，连着三次一样就算
+    private func settledFrame(of item: MenuBarItem) async -> CGRect? {
+        var last: CGRect?
+        var same = 0
+        for _ in 0..<20 {
+            let now = await HiddenItemsStore.shared.scanner.frame(of: item.element)
+            same = now != nil && now == last ? same + 1 : 0
+            last = now ?? last
+            let rows = StatusBarRows.current()
+            if rows.windows.isEmpty {
+                if same == 2 { break }
+            } else if let now, let window = Self.window(of: item, at: now, in: rows), abs(window.frame.midX - now.midX) < 10 {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        return last
     }
 
     /// 点一下真实图标。
@@ -527,6 +643,32 @@ final class ClickForwarder {
         return bars.first { $0.holds(frame) }
     }
 
+    /// 多屏时图标的位置、点开的位置都跟着活动的那一行菜单栏走：活动行不在岛所在的屏幕上，就先切过来
+    /// （跨屏挪过来的系统面板不显示，只能让它一开始就弹在这块屏幕上）
+    /// - Returns: 现在活动的那一行，以及有没有切过（刚切过的话图标还在挪，位置要等一等）
+    private func activateMenuBar(at destination: PopupRelocator.Destination?, in bars: [PopupRelocator.MenuBar]) async
+        -> (bar: PopupRelocator.MenuBar?, activated: Bool) {
+        let home = bars.first { $0.screen == destination?.screen }
+        guard bars.count > 1, let home else { return (home, false) }
+        var active: PopupRelocator.MenuBar? = home
+        var activated = false
+        for _ in 0..<25 {
+            guard let bar = await activeBar(in: bars) else { break }
+            active = bar
+            if bar.screen == home.screen { break }
+            if !activated {
+                activated = true
+                guard await activateMenuBar(of: home) else {
+                    log.error("活动菜单栏在另一块屏幕上，找不到岛民的开关，切不过来")
+                    break
+                }
+                log.info("活动菜单栏在另一块屏幕上，先切到岛所在的屏幕")
+            }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        return (active, activated)
+    }
+
     /// 让某块屏幕的菜单栏变成活动行：往那一行里岛民自己的开关图标发一次定向点击（不动光标）。
     /// 实测（macOS 26.7）：点非活动行里的状态栏图标，系统只是把那一行变成活动行，点击本身不会送到图标；
     /// 大约一秒内没有菜单 / 弹窗打开就又切回去。保险起见这期间开关忽略点击。
@@ -540,14 +682,24 @@ final class ClickForwarder {
     private nonisolated static let eventQueue = DispatchQueue(label: "com.kadaliao.islander.click", qos: .userInteractive)
 
     /// 往图标的窗口发一次定向点击，由控制中心当成用户的点击转给 App
-    /// - Parameter byPosition: 只指定控制中心、由它按位置找图标（只能点屏幕上的）。右键总是这样
+    /// - Parameter byPosition: 只指定控制中心，由它按位置找图标（只能点屏幕上的）；否则指名发给图标的窗口（屏幕外也点得到）。
+    ///   默认右键按位置，其余的指名
     nonisolated static func postClick(_ button: Button, at point: CGPoint, window: CGWindowID, pid: pid_t,
-                                      byPosition: Bool = false) async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            eventQueue.async {
-                postClickNow(button, at: point, window: window, pid: pid, byPosition: byPosition || button == .right)
-                continuation.resume()
+                                      byPosition: Bool? = nil) async {
+        let byPosition = byPosition ?? (button == .right)
+        let post: @Sendable () async -> Void = {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                eventQueue.async {
+                    postClickNow(button, at: point, window: window, pid: pid, byPosition: byPosition)
+                    continuation.resume()
+                }
             }
+        }
+        // 用户的指针这时就在岛上，岛收着点击；按位置的点击会落在岛上，到不了背后的图标
+        if byPosition {
+            await ScreenManager.shared.lettingClicksThrough(post)
+        } else {
+            await post()
         }
     }
 
@@ -565,10 +717,14 @@ final class ClickForwarder {
             if let saved { CGWarpMouseCursorPosition(saved) }
             CGAssociateMouseAndMouseCursorPosition(1)
         }
-        let types: [CGEventType] = button == .right ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
+        let types: [CGEventType] = switch button {
+        case .left: [.leftMouseDown, .leftMouseUp]
+        case .right: [.rightMouseDown, .rightMouseUp]
+        case .middle: [.otherMouseDown, .otherMouseUp]
+        }
         for type in types {
             let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point,
-                                mouseButton: button == .right ? .right : .left)
+                                mouseButton: button == .right ? .right : button == .middle ? .center : .left)
             // 单击：Electron 只认 clickCount 为 1 的点击
             event?.setIntegerValueField(.mouseEventClickState, value: 1)
             // 不带用户正按着的修饰键（按住 ⌥ 打开的岛），和辅助功能的按下一样

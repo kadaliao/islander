@@ -5,15 +5,16 @@ private let log = Logger(subsystem: "com.kadaliao.islander", category: "click")
 
 /// 绕开控制中心，把右键直接交给图标所属的 App：图标不用露出来，App 的反应（弹菜单、开窗口）发生在屏幕外。
 ///
-/// 实测（macOS 26.7）：菜单栏图标的窗口归控制中心，点击经它转给 App；藏在屏幕外的图标它只转左键，右键怎么发都收不到。
+/// 实测（macOS 26.7）：菜单栏图标的窗口归控制中心，点击经它转给 App。
 /// 转到 App 手里的点击带着两样东西：图标窗口的编号（字段 0x33）和每个图标固定的一个"通行码"（字段 146），
 /// App 里的 AppKit 凭这两样认出"点在我的状态栏图标上"。自己拼一个带着它们的右键，直接投进 App 的事件队列，
 /// App 就当成有人右键了它的图标：菜单弹在图标所在的位置（屏幕外，看不见），辅助功能照样读得到、按得了。
 ///
-/// 通行码这样拿：往图标窗口发一次定向左键（屏幕外也送得到），在送到 App 之前用只盯这个 App 的事件开关截下来，
+/// 通行码这样拿：往图标窗口发一次定向中键（屏幕外也送得到），在送到 App 之前用只盯这个 App 的事件开关截下来，
 /// 读出字段再吞掉，App 收不到。通行码在 App 退出前不变，按图标记着。
-/// 个别图标（实测 QQ 刚启动时）系统转给它的点击走另一条路（字段 105 = 1，像点在非活动行上），不带通行码，
-/// 光露出来也不行；要在它露在菜单栏上时按位置真点一次，之后藏着也探得到（见 ClickForwarder.openDirectly）。
+/// 用中键而不是左键：新出现、还没在菜单栏上显示过的图标（实测 MoShot），藏着时系统转给它的左键
+/// 走另一条路，开关截不到、App 却真的收到了——右键点一下，App 先被左键点开。中键走不了那条路，探不到也不碰 App。
+/// 这类图标要在菜单栏上真的显示着才探得到，由 MenuBarItemMover.borrow 借出来探一次（见 ClickForwarder.openDirectly）。
 @MainActor
 enum DirectClick {
     struct Route: Sendable {
@@ -42,15 +43,6 @@ enum DirectClick {
 
     static var isAvailable: Bool { setWindowLocation != nil }
 
-    /// 这个图标的通行码：记着的直接用，没有就探一次
-    /// - Parameters:
-    ///   - window: 图标现在的窗口（活动行里的那个）
-    ///   - byPosition: 探测的点击按位置送（图标得在屏幕上），默认按窗口编号送（藏着也送得到）
-    static func route(for item: MenuBarItem, window: StatusBarRows.Window, byPosition: Bool = false) async -> Route? {
-        if let known = known(item) { return known }
-        return await probe(item, window: window, byPosition: byPosition)
-    }
-
     /// 记着的通行码
     static func known(_ item: MenuBarItem) -> Route? {
         guard let known = routes[item.id], known.pid == item.pid else { return nil }
@@ -58,29 +50,31 @@ enum DirectClick {
     }
 
     /// 不管记没记着，探一次；探到了就记下
+    /// - Parameters:
+    ///   - window: 图标现在的窗口（活动行里的那个）
+    ///   - byPosition: 不指明窗口，由控制中心按位置找图标。只在图标到了屏幕上时能用，但送得到：
+    ///     指明窗口的点击屏幕外也能点，可是有的图标系统就是不转（同一个图标时好时坏，没找到规律）
     static func probe(_ item: MenuBarItem, window: StatusBarRows.Window, byPosition: Bool = false) async -> Route? {
         guard isAvailable else { return nil }
-        // 探测用的左键一定要截得住，截不住就是一次真的左键：开关建不起来就不探
-        guard let tap = EventTap(pid: item.pid, types: [.leftMouseDown, .leftMouseUp], swallow: true) else {
+        guard let tap = EventTap(pid: item.pid, types: [.otherMouseDown, .otherMouseUp], swallow: true) else {
             log.error("\(item.id, privacy: .public) 建不起事件开关，没法探通行码")
             return nil
         }
         defer { tap.remove() }
-        await ClickForwarder.postClick(.left, at: window.frame.center, window: window.id, pid: window.ownerPID,
+        await ClickForwarder.postClick(.middle, at: window.frame.center, window: window.id, pid: window.ownerPID,
                                        byPosition: byPosition)
-        let how = byPosition ? "按位置" : "按窗口"
         guard let seen = await tap.wait() else {
-            log.info("\(item.id, privacy: .public) 探测的点击（\(how, privacy: .public)）没送到它那里")
+            log.info("\(item.id, privacy: .public) 探测的点击没送到它那里")
             return nil
         }
         guard seen.token != 0 else {
-            log.info("\(item.id, privacy: .public) 系统转给它的点击（\(how, privacy: .public)，窗口 \(window.id)）不带通行码，转成了窗口 \(seen.window)")
+            log.info("\(item.id, privacy: .public) 系统转给它的点击（窗口 \(window.id)）不带通行码，转成了窗口 \(seen.window)")
             return nil
         }
         let route = Route(window: seen.window, token: seen.token,
                           point: CGPoint(x: window.frame.width / 2, y: window.frame.height / 2))
         routes[item.id] = (item.pid, route)
-        log.info("\(item.id, privacy: .public) 拿到通行码（\(how, privacy: .public)，窗口 \(window.id) → \(seen.window)）")
+        log.info("\(item.id, privacy: .public) 拿到通行码（窗口 \(window.id) → \(seen.window)）")
         return route
     }
 
@@ -158,9 +152,9 @@ private final class EventTap {
         CGEvent.tapEnable(tap: port, enable: true)
     }
 
-    /// 等开关截到岛民的点击（最多 0.4 秒）
+    /// 等开关截到岛民的点击（最多 0.2 秒；发完点击才开始等，截得到的这时已经到了）
     func wait() async -> (window: Int64, token: Int64)? {
-        for _ in 0..<40 {
+        for _ in 0..<20 {
             let value = seen.lock.withLock { seen.value }
             if let value { return value }
             try? await Task.sleep(for: .milliseconds(10))

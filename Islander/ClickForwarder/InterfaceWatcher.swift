@@ -24,10 +24,10 @@ enum InterfaceWatcher {
 
     /// 等弹出的窗口全部消失
     @concurrent
-    static func waitUntilClosed(pids: Set<pid_t>, opened: Set<CGWindowID>) async {
-        // 最长等 10 分钟，防止异常情况下一直露着
-        let deadline = Date().addingTimeInterval(600)
-        while Date() < deadline {
+    static func waitUntilClosed(pids: Set<pid_t>, opened: Set<CGWindowID>, timeout: Duration = .seconds(600)) async {
+        // 默认最长等 10 分钟，防止异常情况下一直露着
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
             guard (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
             if onScreenWindows(of: pids).isDisjoint(with: opened) { break }
         }

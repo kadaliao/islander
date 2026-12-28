@@ -8,6 +8,8 @@ final class ScreenManager {
     static let shared = ScreenManager()
 
     private(set) var controllers: [NotchWindowController] = []
+    /// 正在进行的 lettingClicksThrough 有几个
+    private var clicksThrough = 0
     private let mouse = MouseMonitor()
     private var screenObserver: NSObjectProtocol?
 
@@ -74,6 +76,17 @@ final class ScreenManager {
     }
 
     // MARK: - 菜单 / 设置用
+
+    /// 做 body 期间岛不接点击，点击落到岛背后的菜单栏上
+    func lettingClicksThrough(_ body: () async -> Void) async {
+        clicksThrough += 1
+        controllers.forEach { $0.letsClicksThrough = true }
+        // 等窗口服务器用上新设置
+        try? await Task.sleep(for: .milliseconds(30))
+        await body()
+        clicksThrough -= 1
+        if clicksThrough == 0 { controllers.forEach { $0.letsClicksThrough = false } }
+    }
 
     func expandAll() { controllers.forEach { $0.expand() } }
     func collapseAll() { controllers.forEach { $0.collapse() } }

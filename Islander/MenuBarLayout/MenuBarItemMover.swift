@@ -163,7 +163,8 @@ final class MenuBarItemMover {
     private func moveWithTargetedEvents(_ itemID: String, to destination: Destination) async throws -> Bool {
         var bar = try await windowBar()
         var moved = false
-        for attempt in 1...3 {
+        var aim = DropAim()
+        for attempt in 1...6 {
             guard let source = bar.entry(itemID), let window = source.windowID else {
                 note("定向第 \(attempt) 次：对照表里没有这个图标（窗口 \(bar.entries.count) 个）")
                 throw MoveError.notFound
@@ -174,18 +175,10 @@ final class MenuBarItemMover {
                 log.notice("\(itemID, privacy: .public) 已在目标位置（第 \(attempt) 次）")
                 return true
             }
-            // 位置不完全对、但已经在正确的一侧，第三次就不再折腾
-            if attempt == 3, moved, bar.section(of: itemID) == destination.section { return true }
+            // 连着三次一动没动：事件不起作用
+            if attempt == 4, !moved { return false }
 
-            // 放在右邻居的左边；没有右邻居时放在左邻居的右边。点落在邻居窗口里靠边的位置
-            let anchor: (point: CGPoint, window: CGWindowID)
-            if let right = target.right, let id = right.windowID {
-                anchor = (CGPoint(x: right.frame.minX + 2, y: right.frame.midY), id)
-            } else if let left = target.left, let id = left.windowID {
-                anchor = (CGPoint(x: left.frame.maxX - 2, y: left.frame.midY), id)
-            } else {
-                return false
-            }
+            guard let anchor = aim.anchor(for: source, in: bar, between: target) else { return false }
 
             log.notice("""
                 定向移动 \(itemID, privacy: .public) → \(target.left?.id ?? "-", privacy: .public) | \
@@ -208,6 +201,132 @@ final class MenuBarItemMover {
         return false
     }
 
+    // MARK: - 借用
+
+    /// 等上一个借来的图标放回去（最多 3 秒）。没放完就滑动菜单栏或者切到另一块屏幕，它会落错地方
+    func waitUntilIdle() async {
+        let start = ContinuousClock.now
+        while isMoving, ContinuousClock.now - start < .seconds(3) {
+            do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
+        }
+    }
+
+    /// 把一个藏着的图标借到菜单栏上：挪到常显的图标中间，做完 `body` 再放回原来的位置。
+    /// 只动这一个图标，岛展开着时它停在岛背后，用户看不见。
+    /// 不能直接放在分隔符右边：那里常常贴着刘海，系统不画它，点击也就不带通行码（实测 macOS 26.7）。
+    /// 放到岛盖得住的最靠右的地方，被它往左挤的图标也都在岛背后
+    /// - Parameters:
+    ///   - coveredTo: 展开的岛盖到哪（CG x）
+    ///   - notchEdge: 刘海右边缘（CG x）。借来的图标会把常显的往左挤，最左边那个要是会被挤到刘海底下就不借：
+    ///     系统会把刘海底下的图标重新排，和旁边的对调（实测 macOS 26.7）
+    ///   - body: 参数是图标的窗口（已经在菜单栏上了）
+    func borrow<T: Sendable>(_ itemID: String, coveredTo: CGFloat, notchEdge: CGFloat? = nil,
+                             _ body: (StatusBarRows.Window) async -> T?) async -> T? {
+        guard !isMoving, !MenuBarHider.hidesByOverflow else { return nil }
+        let store = HiddenItemsStore.shared
+        movingItemID = itemID
+        store.isPaused = true
+        defer {
+            movingItemID = nil
+            store.isPaused = false
+            store.refresh(after: .milliseconds(400))
+        }
+        func refuse(_ reason: String) -> T? {
+            log.error("借用 \(itemID, privacy: .public)：借不了，\(reason, privacy: .public)")
+            return nil
+        }
+        let home: MenuBarSnapshot
+        do { home = try await windowBar() } catch { return refuse("\(error)") }
+        guard let source = home.entry(itemID), let window = source.windowID, let index = home.orderIndex(of: itemID) else {
+            return refuse("对照表里没有它（窗口 \(home.entries.count) 个）")
+        }
+        guard let separatorWindow = home.entry(MenuBarSnapshot.separatorID)?.windowID else {
+            return refuse("对照表里没有分隔符")
+        }
+        guard source.isMovable else { return refuse("系统固定，不能移动") }
+        guard let section = home.section(of: itemID), section != .visible, index + 1 < home.entries.count else {
+            return refuse("它没藏着，x=\(Int(source.frame.minX))")
+        }
+        // 图标窗口两边各有几点空白，允许伸进刘海一点
+        if let notchEdge, let separatorIndex = home.orderIndex(of: MenuBarSnapshot.separatorID),
+           let first = home.entries[(separatorIndex + 1)...].first, first.frame.minX - source.frame.width < notchEdge - 6 {
+            return refuse("常显的图标快挨着刘海了，没有空位")
+        }
+        let left = index > 0 ? home.entries[index - 1] : nil
+        let right = home.entries[index + 1]
+
+        var bar = home
+        // 用户的鼠标这时多半在动，这一下可能被打断而落空：和普通移动一样再试
+        for attempt in 1...2 {
+            guard let now = bar.entry(itemID), let first = bar.orderIndex(of: MenuBarSnapshot.separatorID) else { break }
+            // 放在它左边。岛民的开关也行，系统固定的图标左边放不进去
+            let neighbor = bar.entries[(first + 1)...].last {
+                ($0.isMovable || $0.id == MenuBarSnapshot.toggleID) && $0.windowID != nil && $0.frame.minX <= coveredTo
+            }
+            log.info("借用 \(itemID, privacy: .public)：挪到 \(neighbor?.id ?? "分隔符右边", privacy: .public)（第 \(attempt) 次）")
+            let end = neighbor.map { CGPoint(x: $0.frame.minX + 2, y: $0.frame.midY) }
+                ?? CGPoint(x: bar.entries[first].frame.maxX - 2, y: bar.entries[first].frame.midY)
+            await Self.postTargetedMove(window: window, pid: source.ownerPID, start: now.frame.center,
+                                        end: end, endWindow: neighbor?.windowID ?? separatorWindow)
+            bar = await bar.refreshed(waitingForMoveOf: window)
+            if Task.isCancelled || bar.section(of: itemID) == .visible { break }
+        }
+        var result: T?
+        if bar.section(of: itemID) == .visible, let shown = bar.window(of: itemID) {
+            result = await body(shown)
+        } else {
+            log.error("借用 \(itemID, privacy: .public)：没挪过去")
+        }
+
+        // 弹窗开着时用户又点了别的图标，这里的任务会被取消，里面的等待全都立刻返回。
+        // 放回去要等得住，换一个不跟着取消的任务做
+        await Task {
+            await self.putBack(itemID, in: bar, between: (left, right), section: section)
+            await self.restoreOrder(home, after: itemID)
+        }.value
+        return result
+    }
+
+    /// 借来的图标放回原来的左邻右舍之间。没放好就再来；还不行按普通移动处理，那条路自己会核对、重试
+    private func putBack(_ itemID: String, in bar: MenuBarSnapshot,
+                         between home: (left: MenuBarSnapshot.Entry?, right: MenuBarSnapshot.Entry), section: Section) async {
+        // `bar` 可能是旧的：没挪过去的那一下也许晚到，弹窗开着时用户也可能动过图标。按现在的位置判断
+        var bar = bar.current
+        var aim = DropAim()
+        for _ in 0..<6 {
+            if bar.isPlaced(itemID, between: (home.left, home.right)) { return }
+            guard let now = bar.entry(itemID), let window = now.windowID, let right = bar.entry(home.right.id),
+                  let anchor = aim.anchor(for: now, in: bar, between: (home.left.flatMap { bar.entry($0.id) }, right)) else { break }
+            log.info("借用 \(itemID, privacy: .public)：放回 \(home.left?.id ?? "-", privacy: .public) | \(right.id, privacy: .public)")
+            await Self.postTargetedMove(window: window, pid: now.ownerPID, start: now.frame.center,
+                                        end: anchor.point, endWindow: anchor.window)
+            bar = await bar.refreshed(waitingForMoveOf: window)
+        }
+        // 右邻居的 App 这期间退出了，就只看有没有回到原来那一区
+        if !bar.isPlaced(itemID, between: (home.left, home.right)),
+           bar.entry(home.right.id) != nil || bar.section(of: itemID) != section {
+            log.error("借用 \(itemID, privacy: .public)：没放回原处，改用普通移动")
+            try? await performMove(itemID, to: Destination(section: section, beforeID: home.right.id))
+        }
+    }
+
+    /// 拖动偶尔会带动别的图标（实测有一次相邻两个对调了）：和借用之前的顺序对一遍，动过的放回去
+    private func restoreOrder(_ home: MenuBarSnapshot, after itemID: String) async {
+        for _ in 0..<2 {
+            let ids = home.current.entries.map(\.id)
+            let wanted = home.entries.map(\.id).filter(ids.contains)
+            // 拿掉它以后两边顺序就一样的，就是动过的那个；对调的两个都符合，动哪个结果一样
+            guard ids.filter(wanted.contains) != wanted,
+                  let moved = wanted.first(where: { id in
+                      home.entry(id)?.isMovable == true && ids.filter { $0 != id && wanted.contains($0) } == wanted.filter { $0 != id }
+                  }),
+                  let section = home.section(of: moved), let index = wanted.firstIndex(of: moved), index + 1 < wanted.count
+            else { return }
+            log.error("借用 \(itemID, privacy: .public)：把 \(moved, privacy: .public) 也带动了，放回去")
+            try? await performMove(moved, to: Destination(section: section, beforeID: wanted[index + 1]))
+        }
+    }
+
     /// 当前活动那一行菜单栏的图标窗口，每个窗口标上它是哪个图标。
     /// 辅助功能报告的位置偶尔是旧的，对不上窗口时等一下重扫，绝不猜：认错了就会拖走别的图标。
     /// 一直对不上就抛出 `.unmapped`，带上最后一次对不上的原因
@@ -226,6 +345,41 @@ final class MenuBarItemMover {
             try? await Task.sleep(for: .milliseconds(150))
         }
         throw MoveError.unmapped(reason)
+    }
+
+    /// 把图标放到右邻居左边，该在哪松手。
+    /// 落在哪一格要看系统怎么挪动其他图标来补空位，两块屏幕还不一样（实测 macOS 26.7 能差两个图标宽），算不准：
+    /// 先按大概的位置放，看落在哪再换个落点，一般一两下就到
+    private struct DropAim {
+        /// 从右往左、从左往右放时，落点离右邻居左边多远
+        private var leftward: CGFloat = 14
+        private var rightward: CGFloat = -8
+
+        mutating func anchor(for source: MenuBarSnapshot.Entry, in bar: MenuBarSnapshot,
+                             between target: (left: MenuBarSnapshot.Entry?, right: MenuBarSnapshot.Entry?))
+            -> (point: CGPoint, window: CGWindowID)? {
+            guard let right = target.right, let window = right.windowID else {
+                guard let left = target.left, let window = left.windowID else { return nil }
+                return (CGPoint(x: left.frame.maxX - 2, y: left.frame.midY), window)
+            }
+            let offset: CGFloat
+            if right.frame.width > 1000 {
+                // 伸长的分隔符：往里多放一点，不会落到它左邻居的左边
+                offset = 200
+            } else if let left = target.left, left.frame.width > 1000, bar.section(of: right.id) != .visible {
+                // 显示区最左边不能这样：再往左常常就是刘海
+                offset = -60
+            } else if source.frame.minX < right.frame.minX {
+                offset = rightward
+                rightward -= 12
+            } else if bar.section(of: source.id) == .visible, bar.section(of: right.id) != .visible {
+                offset = source.frame.width
+            } else {
+                offset = leftward
+                leftward += leftward > 8 ? -12 : 24
+            }
+            return (CGPoint(x: right.frame.minX + offset, y: right.frame.midY), window)
+        }
     }
 
     private nonisolated static func postTargetedMove(window: CGWindowID, pid: pid_t, start: CGPoint,
@@ -258,9 +412,17 @@ final class MenuBarItemMover {
             return event
         }
         event(.leftMouseDown, at: start, in: window)?.post(tap: .cgSessionEventTap)
+        // 藏久了的图标系统没在画，按下以后要 0.1 秒左右才重新画出来；没画出来就松手，这一下白拖
+        for _ in 0..<30 where !StatusBarRows.isOnScreen(window) { usleep(10_000) }
         usleep(80_000)
         event(.leftMouseUp, at: end, in: endWindow)?.post(tap: .cgSessionEventTap)
         usleep(60_000)
+        // 上面两个事件带着 ⌘，系统会当成 ⌘ 一直按着，直到用户下次按修饰键：Esc 关不掉菜单，点击也可能变成 ⌘ 点击。
+        // 报一次键盘的真实状态，恢复过来
+        let modifiers = CGEvent(keyboardEventSource: source, virtualKey: 0x37, keyDown: false)
+        modifiers?.type = .flagsChanged
+        modifiers?.flags = CGEventSource.flagsState(.hidSystemState)
+        modifiers?.post(tap: .cgSessionEventTap)
     }
 
     // MARK: - 退路：真实拖动
@@ -508,7 +670,10 @@ struct MenuBarSnapshot {
         }
         let primaryTop = NSScreen.screens.first?.frame.maxY ?? 0
         let tops = NSScreen.screens.map { primaryTop - $0.frame.maxY }
-        guard let top = tops.filter({ $0 <= separatorAX.midY }).max() else {
+        // 取最近的那一行。前台是全屏 App 时菜单栏自动收起，图标停在屏幕顶边上方，
+        // 取"在它上面的"会认成另一块屏幕的（那块屏幕排在上方时）
+        guard let top = tops.min(by: { abs($0 - separatorAX.midY) < abs($1 - separatorAX.midY) }),
+              abs(top - separatorAX.midY) <= 50 else {
             throw MappingFailure("分隔符不在任何屏幕的菜单栏上（y=\(Int(separatorAX.midY))）")
         }
         let chain = result.rows.chain(top: top)
@@ -608,21 +773,26 @@ struct MenuBarSnapshot {
     /// 发出移动事件之后的快照：先等这个窗口挪了位置（最多约 1 秒），再等窗口链重新连成一整条
     /// （图标滑到新位置的途中，相邻窗口会短暂对不上，链会断成两截）并且连续两次一样
     func refreshed(waitingForMoveOf window: CGWindowID) async -> MenuBarSnapshot {
-        guard let rowTop else { return self }
+        guard rowTop != nil else { return self }
         let before = entries.first { $0.windowID == window }?.frame
-        func current() -> MenuBarSnapshot { MenuBarSnapshot(chain: StatusBarRows.current().chain(top: rowTop), labels: labels, rowTop: rowTop) }
         for _ in 0..<12 {
             try? await Task.sleep(for: .milliseconds(80))
-            if current().entries.first(where: { $0.windowID == window })?.frame != before { break }
+            if current.entries.first(where: { $0.windowID == window })?.frame != before { break }
         }
         var previous: MenuBarSnapshot?
         for _ in 0..<25 {
-            let bar = current()
+            let bar = current
             if bar.isComplete, let previous, previous.frames == bar.frames { return bar }
             previous = bar
             try? await Task.sleep(for: .milliseconds(80))
         }
-        return current()
+        return current
+    }
+
+    /// 同一行图标窗口此刻的位置
+    var current: MenuBarSnapshot {
+        guard let rowTop else { return self }
+        return MenuBarSnapshot(chain: StatusBarRows.current().chain(top: rowTop), labels: labels, rowTop: rowTop)
     }
 
     /// 每个图标（含岛民自己的分隔符、开关）对应的窗口

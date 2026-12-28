@@ -8,7 +8,8 @@ private let log = Logger(subsystem: "com.kadaliao.islander", category: "debug")
 
 /// 仅调试构建：从终端用分布式通知驱动岛民，做自动化测试。
 ///
-///     com.kadaliao.islander.debug.open      object = 图标 id 的一部分（如 "Alfred"），前面加 "right:" 是右键：模拟点击岛上的这个图标
+///     com.kadaliao.islander.debug.open      object = 图标 id 的一部分（如 "Alfred"），前面加 "right:" 是右键，
+///                                           末尾加 "@1" 指第 2 块屏幕上的岛（默认第 1 块）：模拟点击岛上的这个图标
 ///     com.kadaliao.islander.debug.style     object = "light" / "dark" / "auto"：强制配色
 ///     com.kadaliao.islander.debug.pin       object = "on" / "off"：展开并锁定岛
 ///     com.kadaliao.islander.debug.snapshot  object = PNG 路径[@高度]：把岛所在区域截图存下来
@@ -18,7 +19,7 @@ private let log = Logger(subsystem: "com.kadaliao.islander", category: "debug")
 ///     com.kadaliao.islander.debug.layout    打印当前菜单栏布局
 ///     com.kadaliao.islander.debug.diagnostics  object = 文件路径：把「拷贝诊断信息」的内容写到文件
 ///     com.kadaliao.islander.debug.showall   object = "on" / "off"：岛上显示全部图标
-///     com.kadaliao.islander.debug.reveal    object = "on" / "off"：临时把隐藏的图标（连永远隐藏的）放回菜单栏 / 收回去
+///     com.kadaliao.islander.debug.reveal    object = "on[:往左多挪多少]" / "off"：临时把隐藏的图标（连永远隐藏的）放回菜单栏 / 收回去
 ///     com.kadaliao.islander.debug.windows   打印菜单栏图标窗口（编号、位置、标题）
 ///     com.kadaliao.islander.debug.chain     打印每个图标认的是哪个窗口（记着的 / 现在认的 / 合起来认的）
 ///     com.kadaliao.islander.debug.capture   object = 窗口编号：截一张，打印耗时和不透明像素数
@@ -42,10 +43,15 @@ enum DebugHooks {
     @MainActor
     static func install() {
         observe("open") { value in
+            // 末尾的 "@1" 指第几块屏幕上的岛
+            let parts = value.split(separator: "@", maxSplits: 1).map(String.init)
+            let island = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
             let button: ClickForwarder.Button = value.hasPrefix("right:") ? .right : .left
-            let query = value.hasPrefix("right:") ? String(value.dropFirst(6)) : value
+            let query = button == .right ? String(parts[0].dropFirst(6)) : parts[0]
+            let controllers = ScreenManager.shared.controllers
             guard let item = HiddenItemsStore.shared.items.first(where: { $0.id.localizedCaseInsensitiveContains(query) }),
-                  let controller = ScreenManager.shared.controllers.first, controller.model.hostView != nil
+                  controllers.indices.contains(island), case let controller = controllers[island],
+                  controller.model.hostView != nil
             else {
                 log.error("调试点击：没找到 \(query, privacy: .public)")
                 return
@@ -66,8 +72,13 @@ enum DebugHooks {
             }
         }
         observe("reveal") { value in
-            if value == "on" { MenuBarHider.shared.beginTemporaryReveal(includingAlwaysHidden: true) }
-            else { MenuBarHider.shared.endTemporaryReveal() }
+            let parts = value.split(separator: ":").map(String.init)
+            if parts.first == "on" {
+                MenuBarHider.shared.beginTemporaryReveal(includingAlwaysHidden: true,
+                                                         stretch: parts.count > 1 ? CGFloat(Double(parts[1]) ?? 0) : 0)
+            } else {
+                MenuBarHider.shared.endTemporaryReveal()
+            }
         }
         observe("pin") { value in
             ScreenManager.shared.isPinned = value == "on"

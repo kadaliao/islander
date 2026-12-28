@@ -61,6 +61,9 @@ final class MenuBarHider: NSObject {
     private(set) var isTemporarilyRevealed = false
     /// 临时露出时连永远隐藏的也露出来
     @ObservationIgnored private var temporarilyRevealsAlwaysHidden = false
+    /// 临时露出时，挨着常显图标的那条分隔符比细线多伸出去多少：露出来的图标整体往左挪这么多，
+    /// 正好停在展开的岛背后（见 ClickForwarder.slideBehindIsland）。macOS 27 上不用
+    @ObservationIgnored private var revealStretch: CGFloat = 0
     /// 用户放了图标进"永远隐藏"（由 HiddenItemsStore 扫描后告知）
     @ObservationIgnored var hasAlwaysHiddenItems = false {
         didSet { if hasAlwaysHiddenItems != oldValue { applyLengths() } }
@@ -434,12 +437,27 @@ final class MenuBarHider: NSObject {
     }
 
     /// 临时露出被隐藏的图标
-    /// - Parameter includingAlwaysHidden: 连永远隐藏的也露出来
-    func beginTemporaryReveal(includingAlwaysHidden: Bool = false) {
+    /// - Parameters:
+    ///   - includingAlwaysHidden: 连永远隐藏的也露出来
+    ///   - stretch: 露出来的图标整体往左挪多少
+    func beginTemporaryReveal(includingAlwaysHidden: Bool = false, stretch: CGFloat = 0) {
         guard !isTemporarilyRevealed else { return }
         isTemporarilyRevealed = true
         temporarilyRevealsAlwaysHidden = includingAlwaysHidden
+        revealStretch = max(stretch, 0)
         applyLengths()
+    }
+
+    /// 临时露出（不多伸）时，现在停在 `x` 的图标会往右挪多少：它右边会缩短的长条各缩多少，加起来。
+    /// 窗口比长度宽 16，缩成细线时一样
+    func revealShift(at x: CGFloat, includingAlwaysHidden: Bool) -> CGFloat {
+        // 没有永远隐藏的图标时，永远隐藏分隔符跟着一起缩（和 applyLengths 一致）；图标在它哪一边只看位置
+        let shrinksAlwaysHidden = includingAlwaysHidden || !hasAlwaysHiddenItems
+        let spacers = [separatorItem, shrinksAlwaysHidden ? alwaysHiddenItem : nil, collectsAll ? collectorItem : nil]
+        return spacers.reduce(0) { total, item in
+            guard let frame = item?.button?.window?.frame, x < frame.midX else { return total }
+            return total + max(frame.width - Self.separatorLength - 16, 0)
+        }
     }
 
     /// 结束临时露出：重新藏起来
@@ -447,6 +465,7 @@ final class MenuBarHider: NSObject {
         guard isTemporarilyRevealed else { return }
         isTemporarilyRevealed = false
         temporarilyRevealsAlwaysHidden = false
+        revealStretch = 0
         applyLengths()
         onLayoutChange?()
     }
@@ -663,11 +682,13 @@ final class MenuBarHider: NSObject {
         if Self.hidesByOverflow {
             applyOverflowLengths(showsHidden: showsHidden, showsAlwaysHidden: showsAlwaysHidden, cap: hidingLength)
         } else {
-            separatorItem?.length = showsHidden ? Self.separatorLength : hidingLength
+            // 显示全部图标时最靠右的是收纳符，由它来伸：分隔符右边的图标也要跟着挪
+            let revealed = Self.separatorLength + revealStretch
+            separatorItem?.length = !showsHidden ? hidingLength : collectsAll ? Self.separatorLength : revealed
             alwaysHiddenItem?.length = showsAlwaysHidden ? Self.separatorLength : hidingLength
-            collectorItem?.length = collectsAll && !showsHidden ? hidingLength : Self.separatorLength
+            collectorItem?.length = !collectsAll ? Self.separatorLength : showsHidden ? revealed : hidingLength
         }
-        separatorItem?.button?.image = showsHidden ? Self.separatorImage : nil
+        separatorItem?.button?.image = showsHidden && revealStretch == 0 ? Self.separatorImage : nil
         // 只在全部露出（调整布局等）时画出来；平时就算缩成细线也不显示，菜单栏上不多一个记号
         let revealsAll = isTemporarilyRevealed && temporarilyRevealsAlwaysHidden
         alwaysHiddenItem?.button?.image = revealsAll ? Self.alwaysHiddenImage : nil
