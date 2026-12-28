@@ -337,19 +337,23 @@ final class MenuBarHider: NSObject {
         /// 落在右边的数值里离 neighbor 最近的一个
         var best: (position: CGFloat, gap: CGFloat)?
         var lastPad: CGRect?
+        /// 换了数值重建，位置却连着几次没变
+        var repeats = 0
         for attempt in 0..<10 {
-            guard let frames = await stableFrames(neighbor, neighborIdentifier, pad, name) else {
+            guard let frames = await stableFrames(neighbor, neighborIdentifier, pad, name, replacing: lastPad) else {
                 log.error("垫片 \(name, privacy: .public) 没排好，不调了")
                 return
             }
             let gap = frames.pad.minX - frames.neighbor.maxX - frames.adjacentGap
-            // 换了数值重建，位置却没变：再试也一样
-            let stuck = lastPad == frames.pad
+            // 一个空当对应一段数值，两次落在同一处很正常，得接着二分：实测 27.3 上 405 和 420 都隔着一个图标，
+            // 431 才紧挨着。连着四次都没动才算试不动了
+            repeats = lastPad == frames.pad ? repeats + 1 : 0
+            let givesUp = repeats >= 3 || attempt >= 9
             lastPad = frames.pad
             if frames.pad.midX > frames.neighbor.midX {
                 if best == nil || gap < best!.gap { best = (current, gap) }
                 // 紧挨着了（中间最多夹着岛民自己一个 0 长的垫片，约 16），或者试不动了：就这样
-                if gap <= 18 || stuck || attempt >= 5 {
+                if gap <= 18 || givesUp {
                     if attempt > 0 {
                         log.notice("垫片 \(name, privacy: .public) 落在右边，隔着 \(Int(gap))，首选位置 \(current)")
                         Self.savePadPosition(current, for: name)
@@ -361,7 +365,7 @@ final class MenuBarHider: NSObject {
                 high = current
             }
             let next = high.map { (low + $0) / 2 } ?? current * 1.5 + 20
-            if abs(next - current) < 0.25 || stuck || attempt >= 5 { break }
+            if abs(next - current) < 0.25 || givesUp { break }
             log.notice("垫片 \(name, privacy: .public) 位置不对：\(String(describing: frames.neighbor), privacy: .public) / \(String(describing: frames.pad), privacy: .public)，首选位置 \(current) → \(next) 重建")
             current = next
             self[keyPath: pad] = createPad(name, rightOf: "", replacing: self[keyPath: pad], at: next)
@@ -378,22 +382,30 @@ final class MenuBarHider: NSObject {
     }
 
     /// 新建的图标要过一会儿才排好，别的图标也跟着挪：连续两次读到一样的位置才算数。
-    /// 优先看辅助功能：刚重建的图标，AppKit 报告的窗口位置会旧一阵子。
+    /// 刚重建的图标，辅助功能和 AppKit 报告的位置都会旧一阵子（实测 27.3：重建后 0.3 秒两次读到的还是删掉的那个的位置，
+    /// 垫片其实落到了分隔符左边，什么也挤不走，还把错的数值记了下来）。两边对得上才算；
+    /// 一直对不上，或者位置和重建前一样，等满约 1.5 秒再认。
     /// 辅助功能里相邻两个图标之间隔约 14，AppKit 的窗口是首尾相接的（adjacentGap）
+    /// - Parameter old: 重建前垫片在哪（刚重建过时才有）
     private func stableFrames(_ neighbor: KeyPath<MenuBarHider, NSStatusItem?>, _ neighborIdentifier: String,
-                              _ pad: KeyPath<MenuBarHider, NSStatusItem?>, _ name: String) async
+                              _ pad: KeyPath<MenuBarHider, NSStatusItem?>, _ name: String,
+                              replacing old: CGRect? = nil) async
         -> (neighbor: CGRect, pad: CGRect, adjacentGap: CGFloat)? {
         var previous: (neighbor: CGRect, pad: CGRect, adjacentGap: CGFloat)?
-        for _ in 0..<30 {
+        for attempt in 0..<30 {
             try? await Task.sleep(for: .milliseconds(150))
             var current: (neighbor: CGRect, pad: CGRect, adjacentGap: CGFloat)?
+            var agrees = false
             let ax = await Self.ownAXFrames([neighborIdentifier, name])
+            let own = Self.laidOutFrames([self[keyPath: neighbor], self[keyPath: pad]])
             if let a = ax[neighborIdentifier], let b = ax[name] {
                 current = (a, b, 14)
-            } else if let frames = Self.laidOutFrames([self[keyPath: neighbor], self[keyPath: pad]]) {
-                current = (frames[0], frames[1], 0)
+                if let own { agrees = abs(own[0].midX - a.midX) < 3 && abs(own[1].midX - b.midX) < 3 }
+            } else if let own {
+                current = (own[0], own[1], 0)
             }
-            if let current, let previous, current.neighbor == previous.neighbor, current.pad == previous.pad {
+            if let current, let previous, current.neighbor == previous.neighbor, current.pad == previous.pad,
+               attempt >= 9 || (agrees && current.pad != old) {
                 return current
             }
             previous = current
