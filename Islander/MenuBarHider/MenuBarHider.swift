@@ -25,7 +25,7 @@ private let log = Logger(subsystem: "com.kadaliao.islander", category: "hider")
 /// 垫片放得下，分隔符就放不下，分隔符连同左边的图标一起收进「«」；垫片也放不下，就连它一起收进去。
 /// 垫片不能把左边的空位占满：系统的「屏幕共享」等提示胶囊和「«」也排在垫片左边，放不下就没了，
 /// 所以垫片按前台 App 菜单（有刘海时是刘海）右边到分隔符之间的距离算，留出一段给它们；
-/// 没刘海的屏幕上让它们贴着岛民画的虚拟岛，不至于离得老远或者被岛盖住。
+/// 没刘海的屏幕上让它们尽量靠右，和常显的图标排在一起，不能被岛民画的虚拟岛盖住。
 /// 收进去的图标在辅助功能里就没有了，由 HiddenItemsStore 记着。
 @MainActor
 @Observable
@@ -139,12 +139,14 @@ final class MenuBarHider: NSObject {
             observers.append(NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
             ) { _ in
-                MainActor.assumeIsolated { MenuBarHider.shared.applyLengths() }
+                // 这时图标多半还没在新屏幕上排好，量到的可能是旧位置
+                MainActor.assumeIsolated { MenuBarHider.shared.applyLengthsTwice() }
             })
             observers.append(NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
             ) { _ in
-                MainActor.assumeIsolated { MenuBarHider.shared.applyLengths() }
+                // 刚打开的 App 这时菜单还没建好
+                MainActor.assumeIsolated { MenuBarHider.shared.applyLengthsTwice() }
             })
         }
 
@@ -686,6 +688,18 @@ final class MenuBarHider: NSObject {
     /// 启动时位置检查完之前不伸长分隔符：新建的图标还没排好，伸长了会把排错位置的图标（甚至开关）挤出屏幕
     @ObservationIgnored private var isHiding = false
 
+    /// 排布还会接着变的时候用：现在算一次，等菜单和图标排好再算一次
+    private func applyLengthsTwice() {
+        applyLengths()
+        reapply?.cancel()
+        reapply = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            self?.applyLengths()
+        }
+    }
+    @ObservationIgnored private var reapply: Task<Void, Never>?
+
     /// 按当前状态设置两条分隔符和收纳符的长度
     private func applyLengths() {
         let showsHidden = showsHiddenItems
@@ -792,8 +806,12 @@ final class MenuBarHider: NSObject {
         var padLeft = left + reserve
         if let island = area.virtualIsland {
             // 没刘海的屏幕上岛民画了个虚拟的岛，系统不知道它，胶囊可能排到岛底下。
-            // 让胶囊贴着岛：岛左边放得下就贴在岛左边，放不下就排到岛右边
-            if island.minX - Self.islandGap - left >= reserve {
+            // 胶囊和「«」尽量靠右，和常显的图标排在一起。垫片越窄它们越靠右，但分隔符就得越长，长不过 cap：
+            // App 菜单短的时候（27.3、1920 宽：短于约 310）排不到岛右边，才贴在岛左边，再不行就紧挨着排到岛右边
+            let rightmost = min(left + cap - Self.spacerOvershoot, rightEdge - gap)
+            if rightmost - Self.compactIndicatorReserve >= island.maxX + Self.islandGap {
+                padLeft = rightmost
+            } else if island.minX - Self.islandGap - left >= reserve {
                 // 胶囊和垫片之间是「«」的位子（约 47），「«」不出现时空着。
                 // 它出不出现看前台 App：菜单多的（访达）系统能缩菜单腾地方，就会出现，不能让它落在岛底下
                 padLeft = island.minX - Self.islandGap
@@ -810,6 +828,8 @@ final class MenuBarHider: NSObject {
 
     /// 给「屏幕共享」等系统提示胶囊和「«」留的位置：一个胶囊约 62（含间距），「«」约 32，够放三个胶囊
     private static let indicatorReserve: CGFloat = 230
+    /// 排在岛右边时至少要有的位置：两个胶囊加「«」
+    private static let compactIndicatorReserve: CGFloat = 171
     /// 分隔符左端越过 App 菜单右边多少。放得下的界线在菜单右边 +16，胶囊消失的界线在菜单右边 -34 左右
     private static let spacerOvershoot: CGFloat = 4
     /// 胶囊和虚拟岛之间的空隙
@@ -826,16 +846,18 @@ final class MenuBarHider: NSObject {
         if let menusEnd = frontmostMenusEnd(on: screen) {
             left = max(left, menusEnd)
         }
-        let island = ScreenManager.shared.controllers
-            .map(\.geometry)
+        // 按现在的屏幕算，不看已有的岛窗口：换屏时这里先收到通知，岛窗口还是旧屏幕的
+        let island = ScreenManager.targets()
             .first { !$0.isPhysical && !$0.hidesWhenCollapsed && $0.displayID == screen.displayID }
             .map(\.notchRect)
         return (left, island)
     }
 
-    /// 前台 App 的菜单（苹果菜单、App 名、文件……）在这块屏幕上排到哪里（CG x）。读不到时返回 nil
+    /// 菜单栏上显示着的菜单（苹果菜单、App 名、文件……）在这块屏幕上排到哪里（CG x）。读不到时返回 nil。
+    /// 系统弹窗、纯菜单栏 App 在前台时没有自己的菜单，菜单栏上还是上一个 App 的，所以不能看前台 App
     private static func frontmostMenusEnd(on screen: NSScreen) -> CGFloat? {
-        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        guard let app = NSWorkspace.shared.menuBarOwningApplication ?? NSWorkspace.shared.frontmostApplication
+        else { return nil }
         let element = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(element, 0.2)
         guard let bar = AX.element(element, kAXMenuBarAttribute) else { return nil }

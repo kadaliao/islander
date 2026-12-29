@@ -38,7 +38,7 @@ final class ScreenManager {
     }
 
     /// 哪些屏幕要有岛，真刘海的排在前面
-    private static func targets() -> [NotchGeometry] {
+    static func targets() -> [NotchGeometry] {
         let screens = NSScreen.screens
         var targets = screens.compactMap(NotchGeometry.init(physicalNotchOn:))
         // 主屏要用 screens.first：NSScreen.main 跟着键盘焦点走，在设置里切开关时岛会跳到设置窗口所在的屏幕
